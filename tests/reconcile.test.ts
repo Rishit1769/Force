@@ -191,6 +191,39 @@ test("reconcile reports git state, phases, AC evidence and active workers", () =
   }
 });
 
+test("PROGRESS phase rows may carry a description after the id", () => {
+  const root = tempDir("force-reconcile-phases-");
+  const repo = join(root, "repo");
+  const home = join(root, "hermes");
+  const dbFile = join(root, "force.db");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  let reg: Registry | null = null;
+  try {
+    initRepo(repo);
+    write(repo, "dream_build.md", SPEC);
+    write(
+      repo,
+      "PROGRESS.md",
+      ["# PROGRESS", "", "| Phase | Status |", "|---|---|", "| P2 scaffold | DONE |", "| P3x | DONE |", ""].join("\n"),
+    );
+    reg = openRegistry(dbFile);
+    reg.upsertProject({ id: "p1", name: "demo", path: repo });
+
+    const report = reconcile({ repo, projectId: "p1", reg, hermesHome: home });
+
+    // `P2 scaffold` parses to P2; `P3x` is not a phase id at all.
+    assert.deepEqual(
+      report.phases.map((phase) => phase.id),
+      ["P2"],
+    );
+    assert.equal(report.phases[0].status, "DONE");
+  } finally {
+    reg?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("reconcile tolerates an empty repo and missing db", () => {
   const root = tempDir("force-reconcile-empty-");
   const repo = join(root, "repo");

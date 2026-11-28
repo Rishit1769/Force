@@ -58,7 +58,9 @@ function lastDonePhase(root: string): string {
       .split("|")
       .map((cell) => cell.trim());
     if (cells.length < 2) continue;
-    if (cells[1].toUpperCase() === "DONE" && /^P\d+$/.test(cells[0])) last = cells[0];
+    // `P2 scaffold` is a common first cell; the id is the leading `P<n>`.
+    const idMatch = /^(P\d+)(?:\s|$)/.exec(cells[0]);
+    if (idMatch !== null && cells[1].toUpperCase() === "DONE") last = idMatch[1];
   }
   return last;
 }

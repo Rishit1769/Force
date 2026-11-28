@@ -38,6 +38,7 @@ import {
   ensureProxy as ensureProxyReal,
   type EnsureProxyOptions,
 } from "../core/runtime/docker.ts";
+import { ensureDockerRunning } from "../core/runtime/dockerStart.ts";
 import {
   canary as canaryReal,
   runGate as runGateReal,
@@ -73,6 +74,7 @@ export interface LaunchDeps {
   ensureProxy: (opts: EnsureProxyOptions) => void;
   canary: (home: string, repo: string, cfg: ForceConfig) => CanaryResult;
   ensureProjectHome: (opts: { repo: string; id: string; cfg: ForceConfig }) => ProjectHomeResult;
+  ensureDocker: typeof ensureDockerRunning;
   runDocker: (args: string[], timeoutMs: number) => { status: number | null };
   /** Raw `hermes usage ... --json` payload; throwing means "unreadable". */
   usage: (bin: string) => unknown;
@@ -96,6 +98,7 @@ export function defaultLaunchDeps(): LaunchDeps {
     ensureProxy: ensureProxyReal,
     canary: canaryReal,
     ensureProjectHome: (opts) => ensureProjectHomeReal(opts),
+    ensureDocker: ensureDockerRunning,
     runDocker: (args, timeoutMs) => {
       try {
         execFileSync("docker", args, {
@@ -419,6 +422,23 @@ export async function cmdLaunch(
         return 3;
       }
       reg.addRecovery({ projectId: id, reportJson: JSON.stringify(report) });
+    }
+
+    // ---- 7b. docker engine ----------------------------------------------
+    // Start Docker Desktop only for orchestrator launches; never stop it.
+    const docker = await deps.ensureDocker({ log: say });
+    if (!docker.ok) {
+      const detail = docker.detail;
+      setStateVia(reg, id, "blocked", `docker unavailable: ${detail}`);
+      reg.addSecurityEvent({
+        severity: "high",
+        kind: "docker_unavailable",
+        detail,
+        projectId: id,
+        runId,
+      });
+      warn(`Docker unavailable: ${detail}`);
+      return 3;
     }
 
     // ---- 8. runtime ------------------------------------------------------

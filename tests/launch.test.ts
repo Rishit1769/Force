@@ -142,6 +142,7 @@ function baseDeps(ctx: Ctx, onStop: () => void): Partial<LaunchDeps> {
     ensureProxy: () => {},
     canary: () => ({ ok: true, detail: "ok" }),
     ensureProjectHome: () => ({ home: ctx.projectHome, configHash: "config-hash" }),
+    ensureDocker: async () => ({ ok: true, started: false, waitedMs: 0, detail: "already running" }),
     runDocker: () => ({ status: 0 }),
     usage: () => ({ windows: [] }),
     which: () => "/usr/bin/fake",
@@ -295,6 +296,36 @@ test("a failed isolation gate blocks, releases the lock and never spawns", async
         reg.listSecurityEvents({ projectId: ctx.id }).some((e) => e.kind === "isolation_gate_failed"),
       ),
     );
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("docker unavailable blocks, records the reason and never spawns", async () => {
+  const ctx = setup();
+  try {
+    const r = await launch(ctx, "claude", [], {
+      skipSpawn: true,
+      deps: {
+        ensureDocker: async () => ({
+          ok: false,
+          started: true,
+          waitedMs: 180_000,
+          detail: "Docker did not become ready within 180s",
+        }),
+      },
+    });
+    assert.equal(r.code, 3);
+    assert.equal(r.stderr, "Docker unavailable: Docker did not become ready within 180s\n");
+    assert.equal(r.spawned.length, 0);
+    assert.equal(stateOf(ctx), "blocked");
+    assert.equal(withRegistry((reg) => lockHolder(reg, ctx.id)), undefined);
+    assert.ok(
+      withRegistry((reg) =>
+        reg.listSecurityEvents({ projectId: ctx.id }).some((e) => e.kind === "docker_unavailable"),
+      ),
+    );
+    assert.equal(withRegistry((reg) => reg.getProject(ctx.id)?.blockReason), "docker unavailable: Docker did not become ready within 180s");
   } finally {
     ctx.restore();
   }

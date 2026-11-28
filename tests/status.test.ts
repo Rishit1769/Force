@@ -80,6 +80,16 @@ test("status reads the last DONE phase from PROGRESS.md", async (t) => {
   assert.match(result.out, /phase:     P3/);
 });
 
+test("status reads a phase id from a PROGRESS row with a description", async (t) => {
+  const { repo } = setup(t);
+  writeSpec(repo, "DRAFT");
+  assert.equal(await cmdInit([], makeIo(repo).io), 0);
+  appendFileSync(join(repo, "PROGRESS.md"), "| P2 scaffold | DONE | b2 | w2 | yes |\n");
+
+  const result = await status(repo);
+  assert.match(result.out, /phase:     P2/);
+});
+
 test("status --json inside a repo is one object", async (t) => {
   const { repo } = setup(t);
   writeSpec(repo, "DRAFT");

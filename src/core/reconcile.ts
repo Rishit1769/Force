@@ -197,7 +197,7 @@ export function reconcile(args: {
   const progressText = progress ?? "";
   const phases: { id: string; status: string; matchedCommit: boolean }[] = [];
   for (const row of tableRows(progressText)) {
-    const idMatch = /^(P\d+)/.exec(row[0] ?? "");
+    const idMatch = /^(P\d+)(?:\s|$)/.exec(row[0] ?? "");
     if (idMatch === null) continue;
     const id = idMatch[1];
     const status = row[1] ?? "";
