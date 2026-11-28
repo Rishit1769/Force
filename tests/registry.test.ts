@@ -47,18 +47,18 @@ function count(reg: Registry, table: "transitions" | "projects" | "approvals" | 
   return Number(row.n);
 }
 
-test("openRegistry creates force.db under FORCE_HOME and migrates to v1 once", () => {
+test("openRegistry creates force.db under FORCE_HOME and migrates to v2 once", () => {
   const { home, cleanup } = tempHome();
   const file = join(home, "force.db");
   try {
     const first = openRegistry();
     first.close();
     assert.equal(existsSync(file), true);
-    assert.equal(userVersion(file), 1);
+    assert.equal(userVersion(file), 2);
 
     const second = openRegistry();
     second.close();
-    assert.equal(userVersion(file), 1);
+    assert.equal(userVersion(file), 2);
 
     const ro = openRegistryReadOnly();
     try {

@@ -17,7 +17,6 @@ export default function TestsPage(): React.ReactElement {
     10_000,
   );
   const src = orUnavailable(state);
-  const payload = src !== null && src.available ? src.data : null;
 
   return (
     <>
@@ -59,7 +58,7 @@ export default function TestsPage(): React.ReactElement {
                     <Stat
                       label="AC with evidence"
                       value={`${verifiedAcs}/${data.acs.length}`}
-                      hint="PROGRESS.md lines naming the AC id"
+                      hint="Independently verified"
                       tone={data.acs.length > 0 && verifiedAcs === data.acs.length ? "ok" : undefined}
                     />
                     <Stat
@@ -125,10 +124,10 @@ export default function TestsPage(): React.ReactElement {
 
                   <Source<TestsPayload>
                     title="Acceptance criteria"
-                    description="section 14 table of dream_build.md · verified by PROGRESS.md evidence"
+                    description="Conditions linked to the approved specification and FORCE check results"
                     source={src}
                     isEmpty={(value) => value.acs.length === 0}
-                    empty="No AC rows parsed from section 14 of dream_build.md."
+                    empty="No acceptance conditions recorded yet."
                     bodyClassName="p-0"
                   >
                     {() => (
@@ -147,10 +146,10 @@ export default function TestsPage(): React.ReactElement {
                                 <TD>
                                   <Mono className="text-accent">{ac.id}</Mono>
                                 </TD>
-                                <TD className="max-w-96">{ac.requirement}</TD>
+                                <TD className="max-w-96">{ac.requirement} <span className="text-muted">(line {ac.line})</span></TD>
                                 <TD>
                                   {ac.evidence.length === 0 ? (
-                                    <Badge tone="warn">no evidence line</Badge>
+                                    <Badge tone="warn">awaiting verification{ac.checkIds.length === 0 ? "" : ` · ${ac.checkIds.join(", ")}`}</Badge>
                                   ) : (
                                     <ul className="flex flex-col gap-0.5">
                                       {ac.evidence.map((line, index) => (

@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { resolveInside, readFileInside } from "../safefs.ts";
+import { resolveInside, readFileInside, readTailInside } from "../safefs.ts";
 import { srcAvailable, srcMissing, type Src } from "./hermes.ts";
 
 export interface ProgressRow {
@@ -27,7 +27,6 @@ export interface TaskPair {
 }
 
 const OUT_TAIL_BYTES = 65_536;
-const OUT_READ_CAP = 1_048_576;
 
 /** Worker outputs in docs/review/runs/ may be named .out, .log or .txt. */
 const RUN_OUT_EXTS = [".out", ".log", ".txt"] as const;
@@ -88,11 +87,6 @@ export function progressRows(repo: string): Src<ProgressRow[]> {
   return srcAvailable(rows, newest);
 }
 
-/** Raw PROGRESS.md text, used for AC evidence on the tests page. */
-export function progressText(repo: string): string | null {
-  return readFileInside(repo, "PROGRESS.md");
-}
-
 function listDir(repo: string, relDir: string): { name: string; full: string; size: number; mtime: string; mtimeMs: number }[] {
   let dir: string;
   try {
@@ -150,8 +144,7 @@ export function runOuts(repo: string): Src<RunOut[]> {
   for (const file of files) {
     let text = "";
     try {
-      const read = readFileInside(repo, `docs/review/runs/${file.name}`, OUT_READ_CAP);
-      text = read === null ? "" : read.slice(-OUT_TAIL_BYTES);
+      text = readTailInside(repo, "docs/review/runs/" + file.name, OUT_TAIL_BYTES) ?? "";
     } catch {
       text = "";
     }

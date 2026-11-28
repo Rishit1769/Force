@@ -161,8 +161,8 @@ test("reconcile reports git state, phases, AC evidence and active workers", () =
     assert.ok(report.mismatches.some((line) => line.includes("P2")), JSON.stringify(report.mismatches));
     assert.ok(report.mismatches.every((line) => !line.includes("P1:")), JSON.stringify(report.mismatches));
 
-    assert.deepEqual(report.acVerified, ["AC-1"]);
-    assert.deepEqual(report.acPending, ["AC-2"]);
+    assert.deepEqual(report.acVerified, []);
+    assert.deepEqual(report.acPending, ["AC-1", "AC-2"]);
 
     const kinds = report.activeWorkers.map((worker) => worker.kind);
     assert.ok(kinds.includes("out_without_exit"), JSON.stringify(report.activeWorkers));

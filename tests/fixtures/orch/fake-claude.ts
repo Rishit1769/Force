@@ -2,7 +2,7 @@
  * Stand-in for `claude -p ...` used by tests/launch.test.ts.
  * Ignores argv: it prints fixed stream-json and exits with FAKE_EXIT.
  */
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const out = (value: unknown): void => {
@@ -11,6 +11,11 @@ const out = (value: unknown): void => {
 
 const session = process.env.FAKE_SESSION ?? "session-fake-0001";
 const secret = process.env.FAKE_SECRET ?? "";
+if (process.env.FAKE_ECHO_PROMPT === "1") {
+  const prompt = readFileSync(0, "utf8");
+  out({ type: "prompt.received", recovery: prompt.includes("Resuming after") });
+}
+
 
 out({ type: "system", subtype: "init", session_id: session });
 out({

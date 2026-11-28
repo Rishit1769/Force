@@ -2,8 +2,10 @@ import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { lockHolder, type LockHolder } from "../core/lock.ts";
+import { readPlan, type CompletionReceipt } from "../core/plan.ts";
+import { committedHead } from "../core/verification.ts";
 import { forceHome } from "../core/paths.ts";
-import { openRegistry, type Project, type Registry, type Run } from "../core/registry.ts";
+import { openRegistryReadOnly, type Project, type Registry, type Run } from "../core/registry.ts";
 import { readFileInside, realRoot } from "../core/safefs.ts";
 import { readSpec } from "../core/spec.ts";
 import { type CliIo, defaultIo } from "./init.ts";
@@ -29,6 +31,8 @@ interface ProjectView {
   spec: SpecView;
   lock: { orchestrator: string; pid: number; since: string; alive: boolean } | null;
   phase: string;
+  plan: string;
+  completion: CompletionReceipt | null;
   lastRun: LastRunView | null;
 }
 
@@ -96,18 +100,27 @@ function specView(reg: Registry, project: Project, root: string): SpecView {
   return {
     hash: spec.hash.slice(0, 12),
     status: project.specHash === spec.hash ? "ok" : "changed",
-    approved: reg.getApproval(project.id, spec.hash) !== undefined,
+    approved: spec.statusApproved && reg.getApproval(project.id, spec.hash) !== undefined,
   };
 }
 
 function buildView(reg: Registry, project: Project, root: string): ProjectView {
+  const spec = readSpec(root);
+  const stored = spec === null ? { state: "missing" as const } : readPlan(forceHome(), project.id, spec);
+  const plan = stored.state === "valid" ? stored.plan : null;
+  const candidate = spec === null ? null : reg.getCompletion(project.id, spec.hash);
+  const completion = project.state === "completed" && stored.state === "valid" &&
+    candidate?.planHash === stored.hash && committedHead(root) === candidate.head ? candidate : null;
   return {
     name: project.name,
-    state: project.state,
+    state: project.state === "completed" && completion === null ? "verification required" : project.state,
     path: project.path,
     spec: specView(reg, project, root),
     lock: lockView(lockHolder(reg, project.id)),
-    phase: lastDonePhase(root),
+    phase: plan?.phases.find((phase) => phase.state === "running" || phase.state === "blocked")?.id ??
+      plan?.phases.findLast((phase) => phase.state === "verified")?.id ?? lastDonePhase(root),
+    plan: completion !== null ? "completed" : plan?.state ?? stored.state,
+    completion,
     lastRun: runView(reg.latestRun(project.id)),
   };
 }
@@ -133,6 +146,7 @@ function renderProject(view: ProjectView): string {
     `spec:      ${renderSpec(view.spec)}   approved: ${view.spec.approved ? "yes" : "no"}`,
     `lock:      ${renderLock(view.lock)}`,
     `phase:     ${view.phase}`,
+    `plan:      ${view.plan}${view.completion === null ? "" : ` (verified ${view.completion.head.slice(0, 12)})`}`,
     `last run:  ${renderRun(view.lastRun)}`,
     "",
   ].join("\n");
@@ -148,7 +162,7 @@ export async function cmdStatus(args: string[], io: CliIo = defaultIo()): Promis
     return 0;
   }
 
-  const reg = openRegistry();
+  const reg = openRegistryReadOnly(dbFile);
   try {
     const root = gitRoot(io.cwd);
     const project = root === null ? undefined : reg.getProjectByPath(root);

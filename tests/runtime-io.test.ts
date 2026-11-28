@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureNetworks } from "../src/core/runtime/docker.ts";
+import { projectId } from "../src/core/paths.ts";
 import { canary, inspectWorkerContainer, runGate } from "../src/core/runtime/gate.ts";
 import { gatewayHealthy, startGateway } from "../src/core/runtime/gateway.ts";
 import type { ForceConfig } from "../src/core/runtime/config.ts";
@@ -48,9 +49,9 @@ interface Fixture {
 function setup(): Fixture {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "force-runtime-")));
   const forceHome = join(root, "force");
-  const id = "abc123def456";
-  const home = join(forceHome, "hermes", "projects", id);
   const repo = join(root, "repo");
+  const id = projectId(repo);
+  const home = join(forceHome, "hermes", "projects", id);
   mkdirSync(home, { recursive: true });
   mkdirSync(repo, { recursive: true });
 
@@ -384,11 +385,11 @@ test("canary rejects a hardened command output when the container is not isolate
   }
 });
 
-test("startGateway waits for socket and state, and gatewayHealthy tracks it", () => {
+test("startGateway waits for socket and state, and gatewayHealthy tracks it", async () => {
   const fixture = setup();
   try {
-    withEnv({ FORCE_HERMES: FAKE_HERMES }, () => {
-      const handle = startGateway(fixture.home);
+    await withEnv({ FORCE_HERMES: FAKE_HERMES }, async () => {
+      const handle = await startGateway(fixture.home);
       try {
         assert.equal(existsSync(join(fixture.home, "gateway.sock")), true);
         assert.ok(handle.child.pid);
@@ -410,6 +411,9 @@ function shimEnv(fixture: Fixture, extra: NodeJS.ProcessEnv = {}): NodeJS.Proces
     FORCE_RUN_ID: "run-1",
     FORCE_RUN_DIR: join(fixture.root, "run"),
     FORCE_REPO: fixture.repo,
+    FORCE_PROJECT_ID: "fixture",
+    FORCE_NODE: "/usr/bin/true",
+    FORCE_PLAN_VALIDATOR: "stub",
     HERMES_HOME: fixture.home,
     ...extra,
   };

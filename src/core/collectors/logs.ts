@@ -6,6 +6,7 @@ import {
   lstatSync,
   openSync,
   readSync,
+  realpathSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -29,8 +30,11 @@ export function tail(file: string, maxBytes = DEFAULT_TAIL_BYTES): string | null
   const start = Math.max(0, size - maxBytes);
   let fd: number | null = null;
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-    if (!fstatSync(fd).isFile()) return null;
+    const canonical = realpathSync(file);
+    fd = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== stats.dev || opened.ino !== stats.ino ||
+        realpathSync(file) !== canonical) return null;
     const buffer = Buffer.alloc(size - start);
     let offset = 0;
     while (offset < buffer.length) {

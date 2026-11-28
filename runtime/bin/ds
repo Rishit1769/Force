@@ -24,7 +24,12 @@ case "$HERMES_HOME" in
   *) refuse ;;
 esac
 
+[ -n "${FORCE_NODE:-}" ] && [ -n "${FORCE_PLAN_VALIDATOR:-}" ] || refuse
+"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" || exit 97
+
 export DS_TOOLSETS=terminal,file,todo
+export DS_REASONING=medium
+export XDG_STATE_HOME="$FORCE_HOME_DIR/worker-state/$FORCE_PROJECT_ID"
 
 self_dir="$(cd -P "$(dirname "$0")" >/dev/null 2>&1 && pwd -P)" || refuse
 real_ds=""
@@ -132,6 +137,7 @@ sweep_symlinks() {
 }
 
 acquire_slot
+"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" || exit 97
 
 "$real_ds" "$@"
 rc=$?

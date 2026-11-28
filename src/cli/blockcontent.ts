@@ -71,12 +71,12 @@ function bulletItems(text: string | null): string[] {
   return items;
 }
 
-function specBody(spec: Spec | null, section: number): string | null {
+function specBody(spec: Spec | null, section: RegExp): string | null {
   if (spec === null) return null;
   return sectionText(spec.text, section);
 }
 
-function excerpt(spec: Spec | null, section: number, cap: number): string {
+function excerpt(spec: Spec | null, section: RegExp, cap: number): string {
   const body = specBody(spec, section);
   return body === null ? NOT_SPECIFIED : clip(body, cap);
 }
@@ -119,12 +119,11 @@ function projectSection(opts: RenderBlockOptions): string {
 }
 
 function architectureSection(spec: Spec | null): string {
-  const arch = excerpt(spec, 6, 1200);
-  const rows = dropHeader(tableRows(specBody(spec, 7) ?? ""));
+  const arch = excerpt(spec, /^(?:system )?architecture\b/i, 1200);
+  const rows = dropHeader(tableRows(specBody(spec, /^component responsibilities\b/i) ?? ""));
   const components = rows.map((row) => row[0]).filter((name) => name !== "");
   return [
-    "### Architecture (from dream_build.md §6–§7)",
-    "§6 excerpt:",
+    "### Architecture",
     arch,
     "",
     `Components: ${components.length > 0 ? components.join(", ") : NOT_SPECIFIED}`,
@@ -132,7 +131,7 @@ function architectureSection(spec: Spec | null): string {
 }
 
 function securitySection(spec: Spec | null): string {
-  const sentences = bulletItems(specBody(spec, 8)).map((item) => `- ${firstSentence(item)}`);
+  const sentences = bulletItems(specBody(spec, /^security(?: architecture| rules)?\b/i)).map((item) => `- ${firstSentence(item)}`);
   const rules = sentences.length > 0 ? clip(sentences.join("\n"), 1500) : NOT_SPECIFIED;
   return ["### Security rules", rules, "", ...FORCE_SECURITY_LINES].join("\n");
 }
@@ -148,7 +147,7 @@ function conventionsSection(spec: Spec | null, pkg: PackageJson | null): string 
   }
   const scriptText =
     scriptLines.length > 0 ? scriptLines.join("\n") : "(no test/typecheck/lint/build scripts)";
-  const prohibited = bulletItems(specBody(spec, 18));
+  const prohibited = bulletItems(specBody(spec, /^explicitly prohibited\b/i));
   const prohibitedText =
     prohibited.length > 0 ? clip(prohibited.map((item) => `- ${item}`).join("\n"), 800) : NOT_SPECIFIED;
   return [
@@ -166,13 +165,13 @@ function testingSection(spec: Spec | null, scan: ScanResult): string {
   const commandText = command === null || command === undefined ? NOT_SPECIFIED : `\`${command}\``;
   return [
     "### Testing and verification",
-    "§15 excerpt:",
-    excerpt(spec, 15, 600),
+    "Testing excerpt",
+    excerpt(spec, /^(?:testing(?: requirements)?|verification)\b/i, 600),
     "",
     `Test command: ${commandText}`,
     "",
-    "§16 quality gates excerpt:",
-    excerpt(spec, 16, 500),
+    "Quality gates excerpt",
+    excerpt(spec, /^quality gates\b/i, 500),
     "",
     VERIFY_LINE,
   ].join("\n");
@@ -196,24 +195,18 @@ function phasesSection(spec: Spec | null): string {
 }
 
 function acceptanceSection(spec: Spec | null): string {
-  const rows = dropHeader(tableRows(specBody(spec, 14) ?? ""));
-  const lines: string[] = [];
-  for (const row of rows) {
-    const given = row[1] ?? "";
-    for (const match of (row[0] ?? "").matchAll(/AC-[0-9a-z]+/g)) {
-      lines.push(`- ${match[0]}: ${given === "" ? "(no Given/When/Then)" : clip(given, 100)}`);
-    }
-  }
+  const lines = (spec?.acceptance ?? []).map((condition) =>
+    `- ${condition.id}: ${clip(condition.text, 100)} (line ${condition.line})`);
   return [
     "### Acceptance criteria",
-    lines.length > 0 ? lines.join("\n") : NOT_SPECIFIED,
+    lines.length > 0 ? lines.join("\n") : "Discover acceptance conditions throughout the approved specification.",
   ].join("\n");
 }
 
 function recoverySection(): string {
   return [
     "### Recovery",
-    "FORCE reconciles the spec hash, git state, PROGRESS.md phases, verified ACs and active workers before every launch and passes you a recovery report on resume; treat it as the source of truth. On a genuine blocker write `BLOCKED: <reason>` on its own line in PROGRESS.md and stop. When every AC is verified by command, set the spec Status to COMPLETE and add a final PROGRESS.md entry containing COMPLETE.",
+    "Read the entire approved specification and inspect the repository. The FORCE launcher supplies the persistent implementation plan path and validation instructions. Recover from the plan, Git and PROGRESS.md. Derive sequencing when the spec supplies no usable plan. Record blockers in the plan and on their own PROGRESS.md lines. When coverage, acceptance checks and local commits are ready, request FORCE verification through the plan. Preserve dream_build.md and its Status.",
   ].join("\n");
 }
 
@@ -221,7 +214,7 @@ export function renderBlock(opts: RenderBlockOptions): string {
   const label = opts.orch === "claude" ? "Claude Code" : "Codex";
   const intro = [
     `## FORCE orchestration — ${opts.name}`,
-    `You are the ${label} orchestrator for this repository. The sections below are generated from this repository and its dream_build.md; follow them exactly. Delegate implementation only through the run-ds.sh command in Delegation.`,
+    `You are the ${label} orchestrator for this repository. Use the approved dream_build.md and FORCE launch instructions. The excerpts below are orientation. Delegate implementation only through the run-ds.sh command in Delegation.`,
   ].join("\n");
 
   const body = [

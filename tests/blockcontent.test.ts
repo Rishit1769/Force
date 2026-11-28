@@ -86,7 +86,7 @@ test("renderBlock emits every managed section in order", (t) => {
 
   const headings = [
     "### Project",
-    "### Architecture (from dream_build.md §6–§7)",
+    "### Architecture",
     "### Security rules",
     "### Conventions",
     "### Testing and verification",
@@ -173,8 +173,8 @@ test("sectionText returns the body up to the next same-or-higher heading", () =>
     "gamma",
     "",
   ].join("\n");
-  assert.equal(sectionText(text, 6), "alpha\n### 6.1 Detail\nbeta");
-  assert.equal(sectionText(text, 7), "gamma");
-  assert.equal(sectionText(text, 8), null);
-  assert.equal(sectionText(text, 16), null);
+  assert.equal(sectionText(text, /^Architecture$/), "alpha\n### 6.1 Detail\nbeta");
+  assert.equal(sectionText(text, /^Components$/), "gamma");
+  assert.equal(sectionText(text, /^Security$/), null);
+  assert.equal(sectionText(text, /^Quality gates$/), null);
 });

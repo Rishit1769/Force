@@ -273,9 +273,38 @@ export interface SpecView {
   testCommand: string | null;
 }
 
+export interface CompletionReceipt {
+  runId: string;
+  specHash: string;
+  planHash: string;
+  head: string;
+  checkIds: string[];
+  at: string;
+}
+
+export interface ImplementationPlanView {
+  status: string;
+  reason: string | null;
+  completion: CompletionReceipt | null;
+  plan: {
+    requirements: { id: string; description: string }[];
+    conditions: { id: string; requirementIds: string[]; checkIds: string[] }[];
+    phases: {
+      id: string;
+      description: string;
+      state: string;
+      dependsOn: string[];
+      tasks: { id: string; description: string; state: string; commits: string[] }[];
+    }[];
+    blockers: string[];
+    ambiguities: string[];
+  } | null;
+}
+
 export interface ProjectDetail {
   project: Project;
   spec: SpecView | null;
+  implementation: ImplementationPlanView;
   lock: LockHolder | null;
   progress: Src<ProgressRow[]>;
   tasks: Src<TaskPair[]>;
@@ -312,7 +341,8 @@ export interface Verification {
 export interface AcRow {
   id: string;
   requirement: string;
-  cells: string[];
+  line: number;
+  checkIds: string[];
   evidence: string[];
 }
 
@@ -320,6 +350,7 @@ export interface TestsPayload {
   testCommand: string | null;
   verifications: Verification[];
   acs: AcRow[];
+  completion: CompletionReceipt | null;
   progress: Src<ProgressRow[]>;
 }
 

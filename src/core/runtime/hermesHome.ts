@@ -52,7 +52,11 @@ export function renderHermesConfig(opts: RenderHermesConfigOptions): string {
     '  home_mode: "profile"',
     `  docker_image: ${JSON.stringify(cfg.worker.image)}`,
     "  docker_mount_cwd_to_workspace: false",
-    `  docker_volumes: [${JSON.stringify(repo + ":/workspace")}]`,
+    `  docker_volumes: ${JSON.stringify([
+      repo + ":/workspace",
+      join(repo, "dream_build.md") + ":/workspace/dream_build.md:ro",
+      join(repo, ".git") + ":/workspace/.git:ro",
+    ])}`,
     "  docker_run_as_host_user: true",
     "  docker_network: true",
     `  docker_extra_args: ["--network", ${JSON.stringify("force-int-" + id)}, "--pids-limit", ${JSON.stringify(String(cfg.worker.pids))}, "--security-opt", "no-new-privileges"]`,

@@ -461,3 +461,15 @@ test("systemHealth reads versions, db size and stale locks", (t) => {
   assert.equal(src.data.projects.length, 1);
   assert.equal(src.data.mainEnvPresent, existsSync(join(process.env.HOME ?? "", ".hermes/.env")));
 });
+
+test("a worker exit marker is read from the end of a large output", (t) => {
+  const repo = temp("force-large-output-");
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const folder = join(repo, "docs", "review", "runs");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "long.out"), "worker output\n".repeat(105_000) + "session_id: local-abc123\nEXIT=7\n");
+  const result = runOuts(repo);
+  assert.ok(result.available);
+  assert.equal(result.data[0].exit, 7);
+  assert.equal(result.data[0].sessionId, "local-abc123");
+});

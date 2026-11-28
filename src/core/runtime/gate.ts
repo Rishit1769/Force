@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { forceHome } from "../paths.ts";
+import { forceHome, projectId } from "../paths.ts";
 import type { ForceConfig } from "./config.ts";
 import {
   countWorkerContainers,
@@ -107,8 +107,8 @@ function dirHasEntries(dir: string): boolean {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
   for (const entry of entries) {
     if (entry.isDirectory()) {
@@ -320,6 +320,7 @@ interface MountEntry {
   type: string;
   source: string;
   destination: string;
+  readOnly: boolean;
 }
 
 function mountsOf(value: unknown): MountEntry[] {
@@ -332,6 +333,7 @@ function mountsOf(value: unknown): MountEntry[] {
       type: typeof entry.Type === "string" ? entry.Type : "bind",
       source: typeof entry.Source === "string" ? entry.Source : "",
       destination: typeof entry.Destination === "string" ? entry.Destination : "",
+      readOnly: entry.RW === false,
     });
   }
   return mounts;
@@ -357,6 +359,7 @@ function containerViolation(
   if (user === "") return "Config.User is empty";
   if (/^(0|root)(:.*)?$/i.test(user)) return `Config.User "${user}" is root`;
 
+  if (!stringList(host.CapDrop).some((cap) => cap.toUpperCase() === "ALL")) return "CapDrop is missing ALL";
   for (const cap of stringList(host.CapAdd)) {
     if (!ALLOWED_CAP_ADD.has(cap.toUpperCase())) return `CapAdd ${cap} is not allowed`;
   }
@@ -375,13 +378,16 @@ function containerViolation(
   const cpus = limitViolation(host.NanoCpus, cfg.worker.cpus * 1e9, "cpu");
   if (cpus !== null) return cpus;
 
+  const repoPath = canonical(repo);
+  const id = projectId(repoPath);
+  const expectedNetwork = "force-int-" + id;
   const network = typeof host.NetworkMode === "string" ? host.NetworkMode : "";
-  if (!network.startsWith("force-int-")) {
-    return `network ${network === "" ? "(none)" : network} is not force-int-*`;
+  const networks = Object.keys(asRecord(asRecord(entry.NetworkSettings)?.Networks) ?? {});
+  if (network !== expectedNetwork || networks.length !== 1 || networks[0] !== expectedNetwork) {
+    return "Worker must be connected only to " + expectedNetwork;
   }
 
-  const projects = join(forceHome(), "hermes", "projects");
-  const repoPath = canonical(repo);
+  const home = join(forceHome(), "hermes", "projects", id);
   const mounts = mountsOf(entry.Mounts);
 
   for (const mount of mounts) {
@@ -397,11 +403,23 @@ function containerViolation(
     return `/workspace source ${workspace.source} != ${repoPath}`;
   }
 
+  for (const protectedFile of ["dream_build.md", ".git"]) {
+    const protectedPath = "/workspace/" + protectedFile;
+    const mount = mounts.find((entry) => entry.destination === protectedPath);
+    if (mount?.type !== "bind" || !mount.readOnly ||
+        canonical(hostPath(mount.source)) !== join(repoPath, protectedFile)) {
+      return "Missing read-only binding for " + protectedPath;
+    }
+  }
   for (const mount of mounts) {
-    if (mount === workspace) continue;
-    if (mount.type !== "bind") continue;
-    if (!under(mount.source, projects)) {
-      return `mount ${mount.source} -> ${mount.destination} is outside ${projects}`;
+    if (mount === workspace || mount.destination === "/workspace/dream_build.md" || mount.destination === "/workspace/.git") continue;
+    if (mount.type !== "bind") return "Unexpected persistent worker mount";
+    const prefix = "/root/.hermes/";
+    const path = mount.destination.startsWith(prefix) ? mount.destination.slice(prefix.length) : "";
+    const allowed = /^(?:attachments|composer-pastes|images|skills|cache\/(?:audio|delegation|documents|generated|images|pruned|screenshots|spillover|videos|web))$/.test(path);
+    if (!allowed || !mount.readOnly ||
+        canonical(hostPath(mount.source)) !== join(canonical(home), path)) {
+      return "Mount " + mount.destination + " is outside the permitted read-only project mounts";
     }
   }
 
@@ -478,8 +496,11 @@ export function canary(home: string, repo: string, cfg: ForceConfig): CanaryResu
         HERMES_HOME: home,
         DS_TOOLSETS: "terminal,file,todo",
         DS_RAW: "1",
+        DS_LANE: "",
+        DS_REASONING: "medium",
       },
       timeout: 180_000,
+      killSignal: "SIGKILL",
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });

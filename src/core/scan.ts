@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { extname, sep } from "node:path";
-import { readFileInside } from "./safefs.ts";
+import { readFileInside, resolveInside } from "./safefs.ts";
 
 export interface ScanResult {
   files: number;
@@ -61,7 +61,7 @@ function rootFileKind(root: string, name: string): "file" | "other" | "missing" 
 }
 
 export function safeScan(root: string): ScanResult {
-  const output = execFileSync("git", ["-C", root, "ls-files", "-co", "--exclude-standard", "-z"], {
+  const output = execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", "ls-files", "-co", "--exclude-standard", "-z"], {
     maxBuffer: MAX_BUFFER,
     encoding: "utf8",
   });
@@ -81,7 +81,7 @@ export function safeScan(root: string): ScanResult {
     if (hasExcludedDir(entry) || isSecretName(entry)) continue;
     let stats;
     try {
-      stats = lstatSync(root + sep + entry);
+      stats = lstatSync(resolveInside(root, entry));
     } catch {
       continue;
     }

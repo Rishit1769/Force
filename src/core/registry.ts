@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type { CompletionReceipt } from "./plan.ts";
 import { forceHome } from "./paths.ts";
 
 export type ProjectState =
@@ -55,6 +56,7 @@ export interface Run {
   promptKind: PromptKind;
   prevRunId: string | null;
   recoveryId: number | null;
+  specHash: string | null;
   startedAt: string;
   endedAt: string | null;
   exitCode: number | null;
@@ -74,6 +76,7 @@ export interface NewRun {
   pid?: number | null;
   prevRunId?: string | null;
   recoveryId?: number | null;
+  specHash?: string | null;
   startedAt?: string;
 }
 
@@ -190,11 +193,11 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<ProjectState, readonly Project
   awaiting_approval: ["ready", "initialized"],
   ready: ["running", "awaiting_approval"],
   running: ["verifying", "blocked", "interrupted", "failed", "awaiting_approval"],
-  verifying: ["completed", "failed", "blocked"],
+  verifying: ["completed", "failed", "blocked", "interrupted", "awaiting_approval"],
   blocked: ["running", "awaiting_approval", "ready"],
   interrupted: ["running", "awaiting_approval", "ready"],
   failed: ["running", "awaiting_approval", "ready"],
-  completed: ["awaiting_approval"],
+  completed: ["awaiting_approval", "ready"],
 };
 
 const MIGRATIONS: readonly string[] = [
@@ -323,6 +326,15 @@ const MIGRATIONS: readonly string[] = [
     at TEXT NOT NULL
   );
   `,
+  `
+  ALTER TABLE runs ADD COLUMN spec_hash TEXT;
+  CREATE TABLE completions (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    spec_hash TEXT NOT NULL,
+    receipt_json TEXT NOT NULL,
+    PRIMARY KEY (project_id, spec_hash)
+  );
+  `,
 ];
 
 const MAX_COLLECTOR_ERRORS = 500;
@@ -353,23 +365,21 @@ function now(): string {
 }
 
 function migrate(db: DatabaseSync): void {
-  const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  const current = Number(row.user_version);
-  if (current > MIGRATIONS.length) {
-    throw new Error(`Registry schema ${current} is newer than supported ${MIGRATIONS.length}`);
-  }
-  for (let version = current; version < MIGRATIONS.length; version += 1) {
-    const target = version + 1;
-    db.exec("BEGIN");
-    try {
-      db.exec(MIGRATIONS[version] ?? "");
-      // The value is a schema version from this module, never external input.
-      db.exec(`PRAGMA user_version = ${target}`);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
+    const current = Number(row.user_version);
+    if (current > MIGRATIONS.length) {
+      throw new Error(`Registry schema ${current} is newer than supported ${MIGRATIONS.length}`);
     }
+    for (let version = current; version < MIGRATIONS.length; version += 1) {
+      db.exec(MIGRATIONS[version]);
+      db.exec(`PRAGMA user_version = ${version + 1}`);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
 }
 
@@ -457,38 +467,40 @@ export class Registry {
   }
 
   setState(id: string, to: ProjectState, reason?: string | null): Project {
-    return this.immediate(() => {
-      const row = this.prepare("SELECT state FROM projects WHERE id = ?").get(id) as
-        | { state: ProjectState }
-        | undefined;
-      if (row === undefined) {
+    return this.immediate(() => this.applyState(id, to, reason));
+  }
+
+  private applyState(id: string, to: ProjectState, reason?: string | null): Project {
+    const row = this.prepare("SELECT state FROM projects WHERE id = ?").get(id) as
+      | { state: ProjectState }
+      | undefined;
+    if (row === undefined) {
+      throw new Error(`Unknown project: ${id}`);
+    }
+    const from = row.state;
+    if (from === to) {
+      const current = this.getProject(id);
+      if (current === undefined) {
         throw new Error(`Unknown project: ${id}`);
       }
-      const from = row.state;
-      if (from === to) {
-        const current = this.getProject(id);
-        if (current === undefined) {
-          throw new Error(`Unknown project: ${id}`);
-        }
-        return current;
-      }
-      const allowed = ALLOWED_TRANSITIONS[from] ?? [];
-      if (!allowed.includes(to)) {
-        throw new TransitionError(from, to);
-      }
-      const at = now();
-      this.prepare(
-        `UPDATE projects SET state = ?, block_reason = ?, updated_at = ? WHERE id = ?`,
-      ).run(to, to === "blocked" ? (reason ?? null) : null, at, id);
-      this.prepare(
-        `INSERT INTO transitions (project_id, from_state, to_state, reason, at) VALUES (?, ?, ?, ?, ?)`,
-      ).run(id, from, to, reason ?? null, at);
-      const updated = this.getProject(id);
-      if (updated === undefined) {
-        throw new Error(`Unknown project: ${id}`);
-      }
-      return updated;
-    });
+      return current;
+    }
+    const allowed = ALLOWED_TRANSITIONS[from] ?? [];
+    if (!allowed.includes(to)) {
+      throw new TransitionError(from, to);
+    }
+    const at = now();
+    this.prepare(
+      `UPDATE projects SET state = ?, block_reason = ?, updated_at = ? WHERE id = ?`,
+    ).run(to, to === "blocked" ? (reason ?? null) : null, at, id);
+    this.prepare(
+      `INSERT INTO transitions (project_id, from_state, to_state, reason, at) VALUES (?, ?, ?, ?, ?)`,
+    ).run(id, from, to, reason ?? null, at);
+    const updated = this.getProject(id);
+    if (updated === undefined) {
+      throw new Error(`Unknown project: ${id}`);
+    }
+    return updated;
   }
 
   recordApproval(projectId: string, specHash: string, approvedBy: string): void {
@@ -510,8 +522,8 @@ export class Registry {
   insertRun(run: NewRun): Run {
     this.prepare(
       `INSERT INTO runs (id, project_id, orchestrator, session_id, resumed_session, events_path,
-                         model, effort, pid, prompt_kind, prev_run_id, recovery_id, started_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         model, effort, pid, prompt_kind, prev_run_id, recovery_id, spec_hash, started_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       run.id,
       run.projectId,
@@ -525,6 +537,7 @@ export class Registry {
       run.promptKind,
       run.prevRunId ?? null,
       run.recoveryId ?? null,
+      run.specHash ?? null,
       run.startedAt ?? now(),
     );
     const stored = this.getRun(run.id);
@@ -534,8 +547,13 @@ export class Registry {
     return stored;
   }
 
+  private runColumns(): string {
+    const version = (this.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    return RUN_COLUMNS + (version >= 2 ? ", spec_hash AS specHash" : ", NULL AS specHash");
+  }
+
   getRun(id: string): Run | undefined {
-    const row = this.prepare(`SELECT ${RUN_COLUMNS} FROM runs WHERE id = ?`).get(id) as
+    const row = this.prepare(`SELECT ${this.runColumns()} FROM runs WHERE id = ?`).get(id) as
       | RunRow
       | undefined;
     return row === undefined ? undefined : toRun(row);
@@ -569,7 +587,7 @@ export class Registry {
 
   latestRun(projectId: string): Run | undefined {
     const row = this.prepare(
-      `SELECT ${RUN_COLUMNS} FROM runs WHERE project_id = ?
+      `SELECT ${this.runColumns()} FROM runs WHERE project_id = ?
        ORDER BY started_at DESC, id DESC LIMIT 1`,
     ).get(projectId) as RunRow | undefined;
     return row === undefined ? undefined : toRun(row);
@@ -577,7 +595,7 @@ export class Registry {
 
   listRuns(projectId: string, limit = 20): Run[] {
     const rows = this.prepare(
-      `SELECT ${RUN_COLUMNS} FROM runs WHERE project_id = ?
+      `SELECT ${this.runColumns()} FROM runs WHERE project_id = ?
        ORDER BY started_at DESC, id DESC LIMIT ?`,
     ).all(projectId, limit) as RunRow[];
     return rows.map(toRun);
@@ -623,6 +641,24 @@ export class Registry {
       result.detail ?? null,
       now(),
     );
+  }
+
+  getCompletion(projectId: string, specHash: string): CompletionReceipt | null {
+    // An already running dashboard may read a registry from before the migration.
+    if (this.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'completions'").get() === undefined) return null;
+    const row = this.prepare("SELECT receipt_json FROM completions WHERE project_id = ? AND spec_hash = ?")
+      .get(projectId, specHash) as { receipt_json: string } | undefined;
+    return row === undefined ? null : JSON.parse(row.receipt_json) as CompletionReceipt;
+  }
+
+  recordCompletion(projectId: string, receipt: CompletionReceipt): void {
+    this.immediate(() => {
+      this.prepare(`INSERT INTO completions (project_id, spec_hash, receipt_json) VALUES (?, ?, ?)
+        ON CONFLICT(project_id, spec_hash) DO UPDATE SET receipt_json = excluded.receipt_json`)
+        .run(projectId, receipt.specHash, JSON.stringify(receipt));
+      this.applyState(projectId, "completed", "Independent plan verification passed");
+      this.updateRun(receipt.runId, { endState: "completed", endedAt: receipt.at });
+    });
   }
 
   addVerification(verification: NewVerification): void {
@@ -712,9 +748,9 @@ export class Registry {
 export function openRegistry(file: string = join(forceHome(), "force.db")): Registry {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=3000");
   db.exec("PRAGMA journal_mode=WAL");
   db.exec("PRAGMA foreign_keys=ON");
-  db.exec("PRAGMA busy_timeout=3000");
   migrate(db);
   chmodSync(file, 0o600);
   return new Registry(db, file);

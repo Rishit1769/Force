@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { acquireLock, releaseLock } from "../core/lock.ts";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
@@ -172,18 +174,30 @@ export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<
     return 2;
   }
 
-  const spec = readSpec(root);
-  const scan = safeScan(root);
   const id = projectId(root);
   const name = basename(root);
-
   const reg = openRegistry();
+  const lockId = `init-${randomUUID()}`;
+  let locked = false;
   try {
-    const existing = reg.getProjectByPath(root);
+    const existed = reg.immediate(() => {
+      const existing = reg.getProjectByPath(root);
+      if (existing === undefined) reg.upsertProject({ id, name, path: root });
+      return existing !== undefined;
+    });
+    const lock = acquireLock(reg, id, lockId, "init");
+    if (!lock.ok) {
+      warn(io, `${root} is locked by ${lock.holder.orchestrator} pid ${lock.holder.pid}.`);
+      return 3;
+    }
+    locked = true;
+    const spec = readSpec(root);
+    const scan = safeScan(root);
+    const existing = existed ? reg.getProjectByPath(root) : undefined;
     const previousHash = existing?.specHash ?? null;
     const currentHash = spec?.hash ?? null;
 
-    const approvedNow = spec !== null && reg.getApproval(id, spec.hash) !== undefined;
+    const approvedNow = spec?.statusApproved === true && reg.getApproval(id, spec.hash) !== undefined;
     const changedSinceApproval =
       spec !== null &&
       previousHash !== null &&
@@ -205,6 +219,7 @@ export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<
     if (spec === null) {
       say(io, "No dream_build.md found. Write one from ~/ds-lab/templates/dream_build.md, then run force init again.");
     }
+    if (spec?.approvalIssue != null) warn(io, spec.approvalIssue);
     if (changedSinceApproval) {
       say(io, "dream_build.md changed since approval; approve again.");
     }
@@ -226,11 +241,13 @@ export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<
           ].join("\n") + "\n",
         );
         const answer = (await io.readLine()).replace(/\n$/, "");
-        if (answer === "APPROVE") {
+        const currentSpec = readSpec(root);
+        if (answer === "APPROVE" && currentSpec?.hash === spec.hash && currentSpec.statusApproved) {
           reg.recordApproval(id, spec.hash, io.env.USER ?? "unknown");
           target = "ready";
           say(io, "Approved. State: ready");
         } else {
+          if (answer === "APPROVE") warn(io, "Specification changed during approval. Run force init again.");
           target = "awaiting_approval";
           say(io, "Not approved.");
         }
@@ -245,6 +262,9 @@ export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<
           : changedSinceApproval
             ? "spec changed since approval"
             : "spec approval pending";
+    if (existing?.state === "completed" && previousHash !== currentHash) {
+      reg.setState(id, "awaiting_approval", reason);
+    }
     const current = reg.getProject(id) ?? inserted;
     const after = transition(reg, current, target, reason);
 
@@ -260,6 +280,7 @@ export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<
     }
     return 0;
   } finally {
+    if (locked) releaseLock(reg, id, lockId);
     reg.close();
   }
 }

@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from "@/components/ui/table";
 import { ago, duration, num, shortId, tokensIn, workerTokens } from "@/lib/format";
-import type { Project, ProjectDetail, Run, ScopedWorker, Src } from "@/lib/types";
+import type { ImplementationPlanView, Project, ProjectDetail, Run, ScopedWorker, Src } from "@/lib/types";
 
 function RunsTable({ runs }: { runs: Run[] }): React.ReactElement {
   return (
@@ -140,6 +140,43 @@ function ProjectList(): React.ReactElement {
   );
 }
 
+function PlanPanel({ implementation, projectId }: { implementation: ImplementationPlanView; projectId: string }): React.ReactElement {
+  const { plan, completion, status, reason } = implementation;
+  const mapped = new Set(plan?.conditions.flatMap((condition) => condition.checkIds.length > 0
+    ? condition.requirementIds.map((id) => id.toUpperCase()) : []));
+  return (
+    <Panel title="Implementation plan">
+      <Stack>
+        <Kv items={[
+          { label: "Plan status", value: status.replaceAll("_", " ") },
+          { label: "Requirements mapped to checks", value: plan === null ? "—" : `${mapped.size}/${plan.requirements.length}` },
+          { label: "Verified revision", value: completion === null ? "—" : <Mono>{completion.head}</Mono> },
+          { label: "Acceptance", value: <Link href={`/tests?id=${encodeURIComponent(projectId)}`}>View checks and evidence</Link> },
+        ]} />
+        {reason === null ? null : <p className="text-xs text-muted">{reason}</p>}
+        {plan?.blockers.map((blocker) => <p key={blocker} className="text-xs">{blocker}</p>)}
+        {plan?.ambiguities.map((item) => <p key={item} className="text-xs">{item}</p>)}
+        {plan?.phases.map((phase) => (
+          <details key={phase.id} className="text-xs">
+            <summary className="cursor-pointer">
+              <Mono>{phase.id}</Mono> {phase.description} · {phase.state}
+            </summary>
+            {phase.dependsOn.length === 0 ? null : <p className="text-muted">Requires {phase.dependsOn.join(", ")}</p>}
+            <ul className="ml-4 mt-1 space-y-1">
+              {phase.tasks.map((task) => (
+                <li key={task.id}>
+                  <Mono>{task.id}</Mono> {task.description} · {task.state}
+                  {task.commits.length === 0 ? null : <span className="text-muted"> · {task.commits.map((sha) => shortId(sha, 8)).join(", ")}</span>}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ))}
+      </Stack>
+    </Panel>
+  );
+}
+
 function ProjectView({ id }: { id: string }): React.ReactElement {
   const state = useApi<Src<ProjectDetail>>(`/api/projects/${encodeURIComponent(id)}`, 5000);
   const src = orUnavailable(state);
@@ -185,7 +222,7 @@ function ProjectView({ id }: { id: string }): React.ReactElement {
                     items={[
                       { label: "Name", value: detail.project.name },
                       { label: "Id", value: <Mono>{detail.project.id}</Mono> },
-                      { label: "State", value: <StateBadge state={detail.project.state} /> },
+                      { label: "State", value: <StateBadge state={detail.project.state === "completed" && detail.implementation.completion === null ? "verification required" : detail.project.state} /> },
                       { label: "Spec hash", value: <Mono>{detail.project.specHash ?? "—"}</Mono> },
                       { label: "Spec status", value: detail.project.specStatus ?? "—" },
                       { label: "Created", value: <Time value={detail.project.createdAt} /> },
@@ -249,13 +286,13 @@ function ProjectView({ id }: { id: string }): React.ReactElement {
                           </ul>
                         )}
                       </div>
-                      <div className="text-2xs text-muted">
-                        {detail.spec.acIds.length} acceptance criteria: {detail.spec.acIds.join(", ") || "none"}
-                      </div>
+
                     </div>
                   )}
                 </Panel>
               </Grid>
+
+              <PlanPanel implementation={detail.implementation} projectId={id} />
 
               <Panel title="Worker timeline" description="GET /api/workers?project=…" {...meta}>
                 <Timeline rows={rows} emptyLabel="No worker sessions recorded for this project yet." />

@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 /**
@@ -97,7 +100,11 @@ export function inspectNetwork(name: string): NetworkInfo {
 export function ensureNetworks(id: string): void {
   const external = inspectNetwork("force-ext");
   if (!external.exists) {
-    runDocker(["network", "create", "force-ext"]);
+    try {
+      runDocker(["network", "create", "force-ext"]);
+    } catch (error) {
+      if (!inspectNetwork("force-ext").exists) throw error;
+    }
   }
 
   const internalName = `force-int-${id}`;
@@ -128,12 +135,13 @@ export interface ProxyInfo {
   /** Aliases the container has on force-int-<id>. */
   aliases: string[];
   allowConnect: string[];
+  sourceHash: string | null;
 }
 
 interface InspectContainerEntry {
   State?: { Running?: unknown } | null;
   HostConfig?: { ReadonlyRootfs?: unknown; CapDrop?: unknown } | null;
-  Config?: { Env?: unknown } | null;
+  Config?: { Env?: unknown; Labels?: Record<string, unknown> } | null;
   NetworkSettings?: { Networks?: Record<string, { Aliases?: unknown } | null> | null } | null;
 }
 
@@ -178,6 +186,7 @@ export function inspectProxy(id: string): ProxyInfo | null {
     networks,
     aliases,
     allowConnect,
+    sourceHash: typeof entry.Config?.Labels?.["org.force.proxy.source"] === "string" ? entry.Config.Labels["org.force.proxy.source"] : null,
   };
 }
 
@@ -201,10 +210,12 @@ export function ensureProxy(opts: EnsureProxyOptions): void {
 
   const name = `force-proxy-${id}`;
   const csv = allowConnect.join(",");
+  const sourceHash = createHash("sha256").update(readFileSync(join(proxyDir, "egress-proxy.js"))).digest("hex");
   const existing = inspectProxy(id);
   const keep =
     existing !== null &&
     existing.running &&
+    existing.sourceHash === sourceHash &&
     existing.allowConnect.join(",") === csv;
 
   if (!keep) {
@@ -243,6 +254,8 @@ export function ensureProxy(opts: EnsureProxyOptions): void {
       `${logDir}:/log`,
       "--label",
       "org.force.role=proxy",
+      "--label",
+      "org.force.proxy.source=" + sourceHash,
       "--label",
       `org.force.project=${id}`,
       image,

@@ -3,8 +3,11 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { readPlan } from "./plan.ts";
+import { forceHome } from "./paths.ts";
+import { verifyCommits } from "./verification.ts";
 import type { Registry } from "./registry.ts";
-import { readFileInside } from "./safefs.ts";
+import { readFileInside, readTailInside } from "./safefs.ts";
 import { readSpec } from "./spec.ts";
 
 export type RecoveryReport = {
@@ -21,6 +24,8 @@ export type RecoveryReport = {
   mismatches: string[];
   acVerified: string[];
   acPending: string[];
+  plan?: { state: string; requirements: number; tasks: number };
+  lastVerification?: { log: string; failed: { command: string; summary: string | null }[] };
   activeWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session"; detail: string }[];
   /** Same signals, but the project gateway (the only way a FORCE worker can run) is down: leftovers of an interrupted run. */
   orphanedWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session"; detail: string }[];
@@ -193,10 +198,13 @@ export function reconcile(args: {
     }
   }
 
+  const storedPlan = spec === null || !spec.statusApproved || approvedHash !== spec.hash
+    ? { state: "missing" as const } : readPlan(forceHome(), projectId, spec);
+  const plan = storedPlan.state === "valid" ? storedPlan.plan : null;
   const progress = readFileInside(repo, "PROGRESS.md");
   const progressText = progress ?? "";
   const phases: { id: string; status: string; matchedCommit: boolean }[] = [];
-  for (const row of tableRows(progressText)) {
+  for (const row of plan === null ? tableRows(progressText) : []) {
     const idMatch = /^(P\d+)(?:\s|$)/.exec(row[0] ?? "");
     if (idMatch === null) continue;
     const id = idMatch[1];
@@ -206,15 +214,20 @@ export function reconcile(args: {
   }
 
   const mismatches: string[] = [];
-  const isDone = (status: string): boolean => /\bDONE\b/i.test(status);
+  for (const phase of plan?.phases ?? []) {
+    const matchedCommit = head !== null && plan !== null && phase.state === "verified" &&
+      verifyCommits(repo, head, { ...plan, phases: [phase] });
+    phases.push({ id: phase.id, status: phase.state, matchedCommit });
+  }
+  const isDone = (status: string): boolean => /\b(?:DONE|verified)\b/i.test(status);
   for (const phase of phases) {
     if (isDone(phase.status) && !phase.matchedCommit) {
-      mismatches.push(`${phase.id}: DONE in PROGRESS.md but no commit subject starting "${phase.id}"`);
+      mismatches.push(`${phase.id}: DONE in PROGRESS.md but no matching commit in the current history`);
     }
   }
   const seen = new Set<string>();
   for (const commit of commitsSinceLastRun) {
-    if (commit.phase === null || seen.has(commit.phase)) continue;
+    if (plan !== null || commit.phase === null || seen.has(commit.phase)) continue;
     seen.add(commit.phase);
     const row = phases.find((phase) => phase.id === commit.phase);
     const short = commit.sha.slice(0, 7);
@@ -225,11 +238,11 @@ export function reconcile(args: {
     }
   }
 
-  const mentioned = new Set<string>();
-  for (const match of progressText.matchAll(/AC-[0-9A-Za-z]+/g)) mentioned.add(match[0]);
-  const acIds = spec?.acIds ?? [];
-  const acVerified = acIds.filter((id) => mentioned.has(id));
-  const acPending = acIds.filter((id) => !mentioned.has(id));
+  const acIds = plan?.conditions.map((condition) => condition.id) ?? spec?.acIds ?? [];
+  const receipt = specHash === null ? null : reg.getCompletion(projectId, specHash);
+  const acVerified = storedPlan.state === "valid" && receipt?.planHash === storedPlan.hash && receipt.head === head
+    ? acIds : [];
+  const acPending = acIds.filter((id) => !acVerified.includes(id));
 
   const activeWorkers: RecoveryReport["activeWorkers"] = [];
 
@@ -255,7 +268,7 @@ export function reconcile(args: {
     if (nowMs - mtimeMs >= WINDOW_MS) continue;
     let content: string | null;
     try {
-      content = readFileInside(repo, rel, OUT_READ_CAP);
+      content = readTailInside(repo, rel, OUT_READ_CAP);
     } catch {
       content = null;
     }
@@ -269,24 +282,27 @@ export function reconcile(args: {
   }
 
   // (b) lane locks whose lane ROOT is this repo.
-  const lanesDir = args.lanesDir ?? join(homedir(), ".local", "state", "ds", "lanes");
-  let laneNames: string[] = [];
-  try {
-    laneNames = readdirSync(lanesDir).sort();
-  } catch {
-    laneNames = [];
-  }
-  for (const name of laneNames) {
-    if (!name.endsWith(".lock")) continue;
+  for (const lanesDir of args.lanesDir === undefined
+    ? [join(forceHome(), "worker-state", projectId, "ds", "lanes"), join(homedir(), ".local", "state", "ds", "lanes")]
+    : [args.lanesDir]) {
+    let laneNames: string[] = [];
     try {
-      if (!lstatSync(join(lanesDir, name)).isDirectory()) continue;
+      laneNames = readdirSync(lanesDir).sort();
     } catch {
-      continue;
+      laneNames = [];
     }
-    const key = name.slice(0, -".lock".length);
-    const root = laneRoot(join(lanesDir, `${key}.env`));
-    if (root === null || canon(root) !== repoCanon) continue;
-    activeWorkers.push({ kind: "lane_lock", detail: `lane ${key} is locked (ROOT=${root})` });
+    for (const name of laneNames) {
+      if (!name.endsWith(".lock")) continue;
+      try {
+        if (!lstatSync(join(lanesDir, name)).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const key = name.slice(0, -".lock".length);
+      const root = laneRoot(join(lanesDir, `${key}.env`));
+      if (root === null || canon(root) !== repoCanon) continue;
+      activeWorkers.push({ kind: "lane_lock", detail: `lane ${key} is locked (ROOT=${root})` });
+    }
   }
 
   // (c) open Hermes sessions pointed at this repo.
@@ -326,8 +342,15 @@ export function reconcile(args: {
   const gatewayUp = projectGatewayRunning(args.hermesHome);
   const orphanedWorkers = gatewayUp ? [] : activeWorkers.splice(0, activeWorkers.length);
 
+  const failedChecks = lastRun === undefined ? [] : reg
+    .prepare("SELECT command, summary FROM verifications WHERE run_id = ? AND passed = 0 ORDER BY id LIMIT 20")
+    .all(lastRun.id) as { command: string; summary: string | null }[];
+  const lastVerification = lastRun === undefined || failedChecks.length === 0 ? undefined : {
+    log: join(forceHome(), "runs", lastRun.id, "stdout.log"), failed: failedChecks,
+  };
+
   return {
-    specHashOk: specHash !== null && approvedHash === specHash,
+    specHashOk: spec?.statusApproved === true && approvedHash === specHash,
     specHash,
     approvedHash,
     git: { head, branch, dirty, commitsSinceLastRun },
@@ -335,6 +358,11 @@ export function reconcile(args: {
     mismatches,
     acVerified,
     acPending,
+    lastVerification,
+    plan: {
+      state: plan?.state ?? storedPlan.state, requirements: plan?.requirements.length ?? 0,
+      tasks: plan?.phases.reduce((sum, phase) => sum + phase.tasks.length, 0) ?? 0,
+    },
     activeWorkers,
     orphanedWorkers,
     lastRun:
@@ -383,9 +411,16 @@ export function renderRecovery(r: RecoveryReport): string {
     for (const mismatch of r.mismatches.slice(0, 8)) lines.push(`  - ${clip(mismatch, 200)}`);
     if (r.mismatches.length > 8) lines.push(`  - (+${r.mismatches.length - 8} more)`);
   }
+  if (r.lastVerification !== undefined) {
+    lines.push("- Independent checks failed. Review " + r.lastVerification.log + " and correct the implementation or make the checks run on the isolated runtime while preserving their coverage.");
+    for (const check of r.lastVerification.failed) {
+      lines.push("  - " + clip(check.command, 220) + " — " + clip(check.summary ?? "failed", 220));
+    }
+  }
+  if (r.plan !== undefined) lines.push(`- implementation plan: ${r.plan.state}, ${r.plan.requirements} requirements, ${r.plan.tasks} tasks`);
   const totalAc = r.acVerified.length + r.acPending.length;
   lines.push(
-    `- acceptance criteria: ${r.acVerified.length}/${totalAc} verified by PROGRESS.md evidence` +
+    `- acceptance criteria: ${r.acVerified.length}/${totalAc} independently verified` +
       (r.acPending.length > 0 ? `; pending ${listPreview(r.acPending, 20)}` : ""),
   );
   if (r.orphanedWorkers.length > 0) {

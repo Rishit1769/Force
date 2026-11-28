@@ -2,6 +2,7 @@
   "name": "force-dashboard",
   "version": "0.0.0",
   "private": true,
+  "packageManager": "pnpm@9.15.9",
   "type": "module",
   "scripts": {
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",

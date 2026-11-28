@@ -19,6 +19,8 @@ import { lockHolder } from "../src/core/lock.ts";
 import { projectId } from "../src/core/paths.ts";
 import type { RecoveryReport } from "../src/core/reconcile.ts";
 import { openRegistry, type ProjectState, type Registry } from "../src/core/registry.ts";
+import { fixturePlan } from "./fixtures/plan.ts";
+import { PLAN_FILE, planDirectory } from "../src/core/plan.ts";
 import { readSpec } from "../src/core/spec.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "orch");
@@ -372,6 +374,9 @@ test("claude argv is exact and the child env is pinned", async () => {
     assert.equal(env.HERMES_HOME, ctx.projectHome);
     assert.equal(env.DS_TOOLSETS, "terminal,file,todo");
     assert.equal(env.FORCE_PROJECT_ID, ctx.id);
+    assert.equal(env.FORCE_SPEC_HASH, ctx.specHash);
+    assert.equal(env.FORCE_PLAN_VALIDATOR, join(runDir, "plan-tools", "runtime", "check-plan.ts"));
+    assert.ok(existsSync(env.FORCE_PLAN_VALIDATOR!));
     assert.equal(env.FORCE_RUN_DIR, runDir);
     assert.equal(env.FORCE_REPO, ctx.repo);
     assert.equal(env.FORCE_HOME_DIR, ctx.home);
@@ -434,12 +439,26 @@ test("events are redacted to disk and the session id is stored", async () => {
   }
 });
 
-test("COMPLETE plus a passing container verification ends completed", async () => {
+function writePlan(ctx: Ctx, completed: boolean): string {
+  const git = (...args: string[]): string => execFileSync("git", ["-C", ctx.repo, ...args], { encoding: "utf8" }).trim();
+  git("add", "dream_build.md", "PROGRESS.md");
+  git("-c", "user.name=FORCE tests", "-c", "user.email=force@example.invalid", "commit", "-qm", "Implemented fixture");
+  const spec = readSpec(ctx.repo)!;
+  const dir = planDirectory(ctx.id, spec.hash, ctx.home);
+  mkdirSync(dir, { recursive: true });
+  const plan = fixturePlan(spec, completed ? git("rev-parse", "HEAD") : undefined);
+  const path = join(dir, PLAN_FILE);
+  writeFileSync(path, JSON.stringify(plan));
+  return path;
+}
+
+test("passing isolated checks record completion for the committed revision and unchanged specification", async () => {
   const ctx = setup();
   try {
+    writePlan(ctx, true);
     let dockerArgs: string[] = [];
     const r = await launch(ctx, "claude", [], {
-      env: { FAKE_PROGRESS: "complete" },
+      env: { FAKE_PERMISSION_DENIED: "1" },
       deps: {
         runDocker: (args: string[]) => {
           dockerArgs = args;
@@ -449,30 +468,97 @@ test("COMPLETE plus a passing container verification ends completed", async () =
     });
     assert.equal(r.code, 0);
     assert.equal(stateOf(ctx), "completed");
-    assert.deepEqual(dockerArgs.slice(0, 6), [
-      "run",
-      "--rm",
-      "--user",
-      `${process.getuid?.()}:${process.getgid?.()}`,
-      "--cap-drop",
-      "ALL",
-    ]);
-    assert.ok(dockerArgs.includes("--security-opt"));
+    assert.ok(dockerArgs.includes("--cap-drop"));
     assert.ok(dockerArgs.includes("no-new-privileges"));
-    assert.ok(dockerArgs.includes("--network"));
-    assert.ok(dockerArgs.includes(`force-int-${ctx.id}`));
-    assert.ok(dockerArgs.includes(`${ctx.repo}:/workspace`));
-    assert.ok(dockerArgs.includes("force-worker:1"));
-    assert.equal(dockerArgs[dockerArgs.length - 1], "pnpm test");
-    const verification = withRegistry(
-      (reg) =>
-        reg.prepare("SELECT command, passed FROM verifications WHERE project_id = ?").get(ctx.id) as
-          | { command: string; passed: number }
-          | undefined,
-    );
-    assert.equal(verification?.command, "pnpm test");
-    assert.equal(verification?.passed, 1);
-    assert.equal(r.stderr, "");
+    assert.ok(dockerArgs.includes("force-int-" + ctx.id));
+    assert.ok(dockerArgs.includes(ctx.repo + ":/source:ro"));
+    assert.equal(dockerArgs.at(-1), "pnpm test");
+    const receipt = withRegistry((reg) => reg.getCompletion(ctx.id, ctx.specHash));
+    assert.deepEqual(receipt?.checkIds, ["suite"]);
+    assert.equal(readSpec(ctx.repo)?.hash, ctx.specHash);
+    assert.equal(readSpec(ctx.repo)?.statusApproved, true);
+    const repeated = await launch(ctx, "codex", [], { skipSpawn: true });
+    assert.equal(repeated.code, 0);
+    assert.equal(repeated.spawned.length, 0);
+  } finally {
+    ctx.restore();
+  }
+});
+
+
+test("failed independent verification starts a correction run", async () => {
+  const ctx = setup();
+  try {
+    writePlan(ctx, true);
+    let attempts = 0;
+    const run = await launch(ctx, "codex", [], {
+      deps: {
+        runDocker: () => ++attempts === 1
+          ? { status: 9, output: "node: bad option" }
+          : { status: 0 },
+      },
+    });
+    assert.equal(run.code, 0);
+    assert.equal(stateOf(ctx), "completed");
+    assert.equal(run.spawned.length, 2);
+    assert.match(run.stdout, /Independent checks failed. Resuming for correction/);
+    const runs = withRegistry((reg) => reg.listRuns(ctx.id));
+    assert.deepEqual(runs.map((entry) => entry.endState).sort(), ["completed", "failed"]);
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("COMPLETE text or a missing plan cannot start verification", async () => {
+  const ctx = setup();
+  try {
+    const run = await launch(ctx, "claude", [], {
+      env: { FAKE_PROGRESS: "complete" },
+      deps: { runDocker: () => assert.fail("verification without a plan") },
+    });
+    assert.equal(run.code, 1);
+    assert.equal(stateOf(ctx), "interrupted");
+    assert.equal(withRegistry((reg) => reg.getCompletion(ctx.id, ctx.specHash)), null);
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("a second orchestrator can verify a plan persisted before interruption", async () => {
+  const ctx = setup();
+  try {
+    const path = writePlan(ctx, false);
+    const first = await launch(ctx, "claude", []);
+    assert.equal(first.code, 1);
+    assert.equal(stateOf(ctx), "interrupted");
+
+    const spec = readSpec(ctx.repo)!;
+    const head = execFileSync("git", ["-C", ctx.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    writeFileSync(path, JSON.stringify(fixturePlan(spec, head)));
+    const second = await launch(ctx, "codex", []);
+    assert.equal(second.code, 0);
+    assert.ok(!second.spawned[0].args.includes("resume"));
+    const runDir = second.spawned[0].options.env?.FORCE_RUN_DIR!;
+    assert.match(readFileSync(join(runDir, "prompt.md"), "utf8"), /At launch the plan was valid/);
+    assert.equal(withRegistry((reg) => reg.latestRun(ctx.id)?.orchestrator), "codex");
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("approved spec changed during verification invalidates completion", async () => {
+  const ctx = setup();
+  try {
+    writePlan(ctx, true);
+    const run = await launch(ctx, "claude", [], {
+      deps: { runDocker: () => {
+        writeFileSync(join(ctx.repo, "dream_build.md"), SPEC + "\nEdited requirements.\n");
+        return { status: 0 };
+      } },
+    });
+    assert.equal(run.code, 1);
+    assert.equal(stateOf(ctx), "awaiting_approval");
+    assert.equal(withRegistry((reg) => reg.getCompletion(ctx.id, ctx.specHash)), null);
   } finally {
     ctx.restore();
   }
@@ -512,13 +598,15 @@ test("resume reuses the previous session unless --fresh is given", async () => {
         orchestrator: "claude",
         promptKind: "start",
         sessionId: "sess-prev",
+        specHash: ctx.specHash,
         startedAt: new Date(Date.now() - 60_000).toISOString(),
       }),
     );
-    const resumed = await launch(ctx, "claude", []);
+    const resumed = await launch(ctx, "claude", [], { env: { FAKE_ECHO_PROMPT: "1" } });
     assert.deepEqual(resumed.spawned[0].args.slice(-2), ["--resume", "sess-prev"]);
     assert.ok(!resumed.spawned[0].args.includes("--session-id"));
     assert.ok(readFileSync(join(runDirOf(ctx), "prompt.md"), "utf8").includes("Resuming after"));
+    assert.ok(readFileSync(join(runDirOf(ctx), "events.jsonl"), "utf8").includes('"recovery":true'));
 
     const fresh = await launch(ctx, "claude", ["--fresh"]);
     assert.ok(fresh.spawned[0].args.includes("--session-id"));
@@ -611,7 +699,7 @@ test("a guardian gate failure kills the orchestrator and blocks the project", as
         killGraceMs: 20,
         gate: () => {
           calls += 1;
-          return calls === 1
+          return calls <= 2
             ? { ok: true, results: [{ check: "first", ok: true, detail: "ok" }] }
             : { ok: false, results: [{ check: "proxy.hardened", ok: false, detail: "gone" }] };
         },
@@ -633,13 +721,13 @@ test("a guardian gate failure kills the orchestrator and blocks the project", as
   }
 });
 
-test("a completed project short-circuits with exit 0", async () => {
+test("legacy completion without a receipt is re-evaluated", async () => {
   const ctx = setup({ state: "completed" });
   try {
-    const r = await launch(ctx, "claude", [], { skipSpawn: true });
-    assert.equal(r.code, 0);
-    assert.equal(r.stdout, "Project is completed. Nothing to do.\n");
-    assert.equal(r.spawned.length, 0);
+    const r = await launch(ctx, "claude", []);
+    assert.equal(r.code, 1);
+    assert.equal(r.spawned.length, 1);
+    assert.equal(stateOf(ctx), "interrupted");
   } finally {
     ctx.restore();
   }

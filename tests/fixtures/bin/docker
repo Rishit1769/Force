@@ -73,7 +73,7 @@ case "$cmd" in
         netmode="force-int-${project}"
         repo="${FAKE_WORKER_REPO:-/workspace}"
         projroot="${FAKE_WORKER_PROJECT_ROOT:-/nonexistent/hermes/projects}"
-        mounts="{\"Type\":\"bind\",\"Source\":\"$repo\",\"Destination\":\"/workspace\"},{\"Type\":\"bind\",\"Source\":\"$projroot/$project/cache\",\"Destination\":\"/home/worker/.cache\",\"ReadOnly\":true}"
+        mounts="{\"Type\":\"bind\",\"Source\":\"$repo\",\"Destination\":\"/workspace\"},{\"Type\":\"bind\",\"Source\":\"$repo/dream_build.md\",\"Destination\":\"/workspace/dream_build.md\",\"RW\":false},{\"Type\":\"bind\",\"Source\":\"$repo/.git\",\"Destination\":\"/workspace/.git\",\"RW\":false},{\"Type\":\"bind\",\"Source\":\"$projroot/$project/cache/documents\",\"Destination\":\"/root/.hermes/cache/documents\",\"RW\":false}"
         case "$scenario" in
           worker-missing) printf 'Error: No such object\n' >&2; exit 1 ;;
           root-user) user=0 ;;
@@ -91,8 +91,8 @@ case "$cmd" in
           wrong-network) netmode="bridge" ;;
           privileged) privileged=true ;;
         esac
-        printf '[{"Id":"workerid1","Name":"/worker-1","Config":{"User":"%s"},"HostConfig":{"CapAdd":%s,"SecurityOpt":%s,"Privileged":%s,"PidsLimit":%s,"Memory":%s,"NanoCpus":%s,"NetworkMode":"%s"},"Mounts":[%s]}]\n' \
-          "$user" "$caps" "$secopt" "$privileged" "$pids" "$memory" "$nanocpus" "$netmode" "$mounts"
+        printf '[{"Id":"workerid1","Name":"/worker-1","Config":{"User":"%s"},"HostConfig":{"CapDrop":["ALL"],"CapAdd":%s,"SecurityOpt":%s,"Privileged":%s,"PidsLimit":%s,"Memory":%s,"NanoCpus":%s,"NetworkMode":"%s"},"NetworkSettings":{"Networks":{"%s":{}}},"Mounts":[%s]}]\n' \
+          "$user" "$caps" "$secopt" "$privileged" "$pids" "$memory" "$nanocpus" "$netmode" "$netmode" "$mounts"
         exit 0
         ;;
     esac

@@ -291,7 +291,7 @@ test("project, runs, workers, git and tests endpoints serve real data", async (t
   const tests = JSON.parse((await get(port, `/api/tests/${fixture.id}`)).body);
   assert.equal(tests.data.verifications.length, 1);
   assert.equal(tests.data.acs[0].id, "AC-1");
-  assert.equal(tests.data.acs[0].evidence.length, 1);
+  assert.equal(tests.data.acs[0].evidence.length, 0);
 
   const tasks = JSON.parse((await get(port, `/api/tasks?project=${fixture.id}`)).body);
   assert.equal(tasks.data[0].pairs[0].out.name, "p3a-core-files.out");

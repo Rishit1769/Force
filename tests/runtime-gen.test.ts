@@ -73,7 +73,7 @@ terminal:
   home_mode: "profile"
   docker_image: "force-worker:1"
   docker_mount_cwd_to_workspace: false
-  docker_volumes: ["/repos/demo:/workspace"]
+  docker_volumes: ["/repos/demo:/workspace","/repos/demo/dream_build.md:/workspace/dream_build.md:ro","/repos/demo/.git:/workspace/.git:ro"]
   docker_run_as_host_user: true
   docker_network: true
   docker_extra_args: ["--network", "force-int-abc123abc123", "--pids-limit", "512", "--security-opt", "no-new-privileges"]
@@ -331,7 +331,7 @@ test("writableSet and denyReadSet follow the isolation policy", () => {
   assert.deepEqual(writable.slice(0, 3), [
     "/repos/demo",
     "/force/runs/r1/shim",
-    "/Users/u/.local/state/ds",
+    "/force/worker-state/proj1",
   ]);
   assert.ok(writable.includes("/force/slots"));
   assert.ok(writable.includes("/force/hermes/projects/proj1/logs"));
@@ -366,6 +366,8 @@ test("claudeSettings keeps main-home .hermes out of allowWrite and allows the ga
   assert.ok(filesystem.allowWrite.includes("/repos/demo"));
   assert.ok(filesystem.allowWrite.includes(CTX.leasePaths[0]));
   assert.deepEqual(filesystem.denyWrite, [
+    "/repos/demo/dream_build.md",
+    "/force/runs/r1/plan-tools",
     "/force/hermes/projects/proj1/config.yaml",
     "/force/hermes/projects/proj1/.env",
     "/force/hermes/projects/proj1/SOUL.md",

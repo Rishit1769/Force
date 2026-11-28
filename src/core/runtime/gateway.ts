@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 
 export class GatewayError extends Error {
@@ -41,12 +42,6 @@ function stateNamesHome(state: GatewayStateFile, home: string): boolean {
   return realpathOr(state.hermes_home) === realpathOr(home);
 }
 
-const sleepCell = new Int32Array(new SharedArrayBuffer(4));
-
-function sleep(ms: number): void {
-  Atomics.wait(sleepCell, 0, 0, ms);
-}
-
 export interface GatewayHandle {
   child: ChildProcess;
   stop: () => void;
@@ -57,10 +52,10 @@ const GATEWAY_POLL_MS = 100;
 const STOP_GRACE_MS = 5_000;
 
 /**
- * Start `hermes gateway run -q` for a project home and wait (synchronously)
+ * Start `hermes gateway run -q` for a project home and wait
  * until its socket and state file are ready. Throws GatewayError on timeout.
  */
-export function startGateway(home: string): GatewayHandle {
+export async function startGateway(home: string): Promise<GatewayHandle> {
   const logsDir = join(home, "logs");
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   const logFd = openSync(join(logsDir, "force-gateway.log"), "a", 0o600);
@@ -81,7 +76,7 @@ export function startGateway(home: string): GatewayHandle {
   const deadline = Date.now() + GATEWAY_TIMEOUT_MS;
   let ready = false;
   while (Date.now() < deadline) {
-    if (spawnError !== null) break;
+    if (spawnError !== null || child.exitCode !== null || child.signalCode !== null) break;
     const state = readState(home);
     if (
       existsSync(sock) &&
@@ -92,7 +87,7 @@ export function startGateway(home: string): GatewayHandle {
       ready = true;
       break;
     }
-    sleep(GATEWAY_POLL_MS);
+    await delay(GATEWAY_POLL_MS);
   }
 
   if (!ready) {

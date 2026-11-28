@@ -8,11 +8,13 @@
 const http = require('http');
 const https = require('https');
 const net = require('net');
+const { lookup } = require('node:dns');
 const fs = require('fs');
 
 const SELF = process.env.MIRROR_BASE || 'http://force-proxy:8080';
 const ALLOW_CONNECT = (process.env.ALLOW_CONNECT || '').split(',').map(s => s.trim()).filter(Boolean);
 const MAX_URL = 2048;
+const MAX_METADATA_BYTES = 32 * 1024 * 1024;
 const LOG = `/log/${(process.env.LOG_NAME || 'egress').replace(/[^A-Za-z0-9_-]/g, '')}.jsonl`;
 const ROUTES = {
   npm: 'registry.npmjs.org',
@@ -57,6 +59,9 @@ const mirror = http.createServer((req, res) => {
   if ((req.headers['content-length'] && req.headers['content-length'] !== '0') || req.headers['transfer-encoding']) {
     return deny(res, 400, 'request body', ev);
   }
+  if (req.headers.authorization || req.headers['proxy-authorization'] || req.headers.cookie) {
+    return deny(res, 400, 'credential headers', ev);
+  }
   if (req.url.length > MAX_URL) return deny(res, 414, 'url too long', ev);
   const m = /^\/(npm|pypi|pyfiles)(\/[^#]*)$/.exec(req.url);
   if (!m) return deny(res, 404, 'unknown route', ev);
@@ -64,8 +69,9 @@ const mirror = http.createServer((req, res) => {
   const path = m[2];
   if (path.includes('..') || path.includes('\\') || /%2e%2e/i.test(path)) return deny(res, 400, 'path', ev);
   const headers = {
-    'user-agent': clip(req.headers['user-agent'] || 'force-proxy'),
-    accept: req.headers.accept || '*/*',
+    'user-agent': 'force-proxy',
+    accept: m[1] === 'npm' && req.headers.accept?.includes('application/vnd.npm.install-v1+json')
+      ? 'application/vnd.npm.install-v1+json' : '*/*',
     'accept-encoding': 'identity',
   };
   const up = https.request({ host, port: 443, path, method: req.method, headers, timeout: 60000 }, upr => {
@@ -80,7 +86,20 @@ const mirror = http.createServer((req, res) => {
     }
     if (isText(ct)) {
       const chunks = [];
-      upr.on('data', c => chunks.push(c));
+      let bytes = 0;
+      upr.on('data', c => {
+        bytes += c.length;
+        if (bytes > MAX_METADATA_BYTES) {
+          upr.destroy();
+          if (!res.headersSent) deny(res, 502, 'metadata too large', ev);
+          return;
+        }
+        chunks.push(c);
+      });
+      upr.on('error', () => {
+        if (!res.headersSent) deny(res, 502, 'upstream response failed', ev);
+        else res.destroy();
+      });
       upr.on('end', () => {
         const body = Buffer.from(rewrite(Buffer.concat(chunks).toString('utf8')), 'utf8');
         out['content-length'] = body.length;
@@ -101,17 +120,50 @@ const mirror = http.createServer((req, res) => {
 });
 
 const forward = http.createServer((req, res) => deny(res, 403, 'plain http forward', { port: 3128, m: req.method, u: clip(req.url) }));
+function publicIPv4(address) {
+  const [a, b, c] = address.split('.').map(Number);
+  return !(
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113)
+  );
+}
+
 forward.on('connect', (req, sock, head) => {
-  const [h, p] = String(req.url).split(':');
+  const host = /^([a-z0-9.-]+):443$/i.exec(req.url)?.[1]?.toLowerCase();
   const ev = { port: 3128, m: 'CONNECT', u: clip(req.url), src: sock.remoteAddress };
-  if (p !== '443' || !ALLOW_CONNECT.includes(h)) {
-    log({ d: 'deny', why: 'connect not allowlisted', ...ev });
-    return sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  const reject = (why) => {
+    log({ d: 'deny', why, ...ev });
+    sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  };
+  sock.on('error', () => sock.destroy());
+  if (!host || net.isIP(host) || !ALLOW_CONNECT.includes(host)) {
+    return reject('connect not allowlisted');
   }
-  log({ d: 'allow', ...ev });
-  const u = net.connect(443, h, () => { sock.write('HTTP/1.1 200 OK\r\n\r\n'); u.write(head); u.pipe(sock); sock.pipe(u); });
-  u.on('error', () => sock.destroy());
-  sock.on('error', () => u.destroy());
+  if (req.headers.authorization || req.headers['proxy-authorization'] || req.headers.cookie) {
+    return reject('credential headers');
+  }
+  lookup(host, { family: 4, all: true }, (error, addresses) => {
+    if (sock.destroyed) return;
+    if (error || addresses.length === 0 || addresses.some(({ address }) => !publicIPv4(address))) {
+      return reject('no permitted public address');
+    }
+    const upstream = net.connect(443, addresses[0].address);
+    upstream.setTimeout(15_000, () => upstream.destroy());
+    upstream.on('error', () => sock.destroy());
+    upstream.on('close', () => sock.destroy());
+    sock.on('close', () => upstream.destroy());
+    upstream.once('connect', () => {
+      upstream.setTimeout(0);
+      log({ d: 'allow', ...ev });
+      sock.write('HTTP/1.1 200 OK\r\n\r\n');
+      upstream.write(head);
+      upstream.pipe(sock).pipe(upstream);
+    });
+  });
 });
 
 mirror.listen(8080, '0.0.0.0', () => log({ d: 'listen', port: 8080 }));

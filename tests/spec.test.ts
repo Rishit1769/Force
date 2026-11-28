@@ -5,6 +5,7 @@ import {
   realpathSync,
   rmSync,
   writeFileSync,
+  existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,4 +109,52 @@ test("readSpec returns null fields when sections and test line are absent", () =
     assert.deepEqual(spec.acIds, []);
     assert.equal(spec.testCommand, null);
   });
+});
+
+test("approval supports plain and Markdown declarations without accepting conflicts or examples", () => {
+  for (const line of ["Status: APPROVED", "**Status:** APPROVED (by tester, 2026-11-29)", "**Status**: APPROVED"]) {
+    withSpec(`# Project
+<!-- Status: DRAFT -->
+\`\`\`md
+Status: COMPLETE
+\`\`\`
+${line}
+`, (root) => {
+      assert.equal(readSpec(root)?.statusApproved, true);
+    });
+  }
+  for (const declarations of [
+    "Status: APPROVED\n**Status:** DRAFT",
+    "Status: APPROVED\nStatus: APPROVED",
+    "Status: APPROVED | DRAFT",
+  ]) {
+    withSpec(declarations, (root) => {
+      assert.equal(readSpec(root)?.statusApproved, false);
+      assert.ok(readSpec(root)?.approvalIssue);
+    });
+  }
+});
+
+test("phase and acceptance hints are independent of numbering and heading names", () => {
+  const moved = FIXTURE.replace("12. Development phases", "41. Execution").replace("14. Acceptance criteria", "Implementation Guarantees")
+    .replace("15. Testing requirements", "Chapter 29 — Release verification") +
+    "\n## Memory\n- **AC-41:** Recover the latest state.\n";
+  withSpec(moved, (root) => {
+    const spec = readSpec(root)!;
+    assert.deepEqual(spec.acIds, ["AC-1", "AC-1a", "AC-14", "AC-41"]);
+    assert.equal(spec.phases.length, 3);
+    assert.equal(spec.testCommand, "node --test tests/");
+  });
+});
+
+const external = process.env.FORCE_SPEC_FIXTURE;
+test("actual EXTERNAL approved specification is readable without template sections", {
+  skip: external === undefined || !existsSync(join(external, "dream_build.md")),
+}, () => {
+  const spec = readSpec(external!)!;
+  assert.equal(spec.hash, "7166dd3e059e538f6a0e59351564890f0d827d3500068fbce38cbe5db3431f99");
+  assert.ok(spec.statusApproved);
+  assert.ok(spec.text.includes("29 Release contract and verification matrix"));
+  assert.ok(spec.text.includes("29.9 Internal implementation dependency order"));
+  assert.equal(spec.phases.length, 0);
 });

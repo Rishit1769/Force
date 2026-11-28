@@ -7,6 +7,7 @@ import {
   openSync,
   readdirSync,
   readSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -67,6 +68,14 @@ export function resolveInside(root: string, rel: string): string {
 }
 
 export function readFileInside(root: string, rel: string, maxBytes = 1_048_576): string | null {
+  return readFileBytesInside(root, rel, maxBytes)?.toString("utf8") ?? null;
+}
+
+export function readTailInside(root: string, rel: string, maxBytes: number): string | null {
+  return readFileBytesInside(root, rel, maxBytes, true)?.toString("utf8") ?? null;
+}
+
+export function readFileBytesInside(root: string, rel: string, maxBytes?: number, fromEnd = false): Buffer | null {
   const target = resolveInside(root, rel);
   let stats;
   try {
@@ -78,17 +87,28 @@ export function readFileInside(root: string, rel: string, maxBytes = 1_048_576):
   if (stats.isSymbolicLink()) throw new PathEscapeError(`symlink rejected: ${rel}`);
   if (!stats.isFile()) return null;
 
-  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (!fstatSync(fd).isFile()) return null;
-    const buffer = Buffer.alloc(Math.max(0, maxBytes));
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== stats.dev || opened.ino !== stats.ino ||
+        realpathSync(target) !== target) throw new PathEscapeError(`file changed during open: ${rel}`);
+    if (maxBytes === undefined) {
+      const bytes = readFileSync(fd);
+      const after = fstatSync(fd);
+      if (opened.size !== after.size || opened.mtimeMs !== after.mtimeMs || opened.ctimeMs !== after.ctimeMs) {
+        throw new PathEscapeError(`file changed during read: ${rel}`);
+      }
+      return bytes;
+    }
+    const buffer = Buffer.alloc(Math.max(0, Math.min(maxBytes, opened.size)));
+    const start = fromEnd ? opened.size - buffer.length : 0;
     let offset = 0;
     while (offset < buffer.length) {
-      const read = readSync(fd, buffer, offset, buffer.length - offset, null);
+      const read = readSync(fd, buffer, offset, buffer.length - offset, start + offset);
       if (read === 0) break;
       offset += read;
     }
-    return buffer.subarray(0, offset).toString("utf8");
+    return buffer.subarray(0, offset);
   } finally {
     closeSync(fd);
   }

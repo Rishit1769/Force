@@ -21,7 +21,6 @@ import {
   briefs,
   pairTasks,
   progressRows,
-  progressText,
   runOuts,
   tasks,
 } from "../core/collectors/progress.ts";
@@ -35,6 +34,8 @@ import {
   type Run,
 } from "../core/registry.ts";
 import { resolveInside } from "../core/safefs.ts";
+import { readPlan } from "../core/plan.ts";
+import { committedHead } from "../core/verification.ts";
 import { readSpec, type Spec } from "../core/spec.ts";
 
 const APP = "force";
@@ -324,40 +325,31 @@ function sqlRows<T>(reg: Registry | null, sql: string, params: unknown[] = []): 
   }
 }
 
-function acTable(spec: Spec | null): { id: string; requirement: string; cells: string[] }[] {
-  if (spec === null) return [];
-  const lines = spec.text.split(/\r?\n/);
-  let start = -1;
-  let level = 0;
-  for (let i = 0; i < lines.length; i += 1) {
-    const heading = /^(#{1,6})\s+(.*)$/.exec(lines[i]);
-    if (heading === null) continue;
-    if (start === -1) {
-      if (/^14\./.test(heading[2].trim())) {
-        start = i + 1;
-        level = heading[1].length;
-      }
-      continue;
-    }
-    if (heading[1].length <= level) break;
-  }
-  const section = start === -1 ? [] : lines.slice(start);
-  const rows: { id: string; requirement: string; cells: string[] }[] = [];
-  for (const line of section) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("|")) continue;
-    const cells = trimmed
-      .replace(/^\|/, "")
-      .replace(/\|$/, "")
-      .split("|")
-      .map((cell) => cell.trim());
-    if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue;
-    const match = /AC-[0-9a-z]+/.exec(cells[0] ?? "");
-    if (match === null) continue;
-    rows.push({ id: match[0], requirement: cells.slice(1).join(" | "), cells });
-  }
-  return rows;
+function scopedLanes(ctx: ApiContext, roots: string[]): ReturnType<typeof lanes> {
+  const legacy = lanes(roots, defaultLanesDir());
+  const scoped = ctx.projects().map((project) =>
+    lanes([project.path], join(ctx.forceHome, "worker-state", project.id, "ds", "lanes")));
+  const sources = [legacy, ...scoped].filter((source) => source.available);
+  if (sources.length === 0) return legacy;
+  const entries = new Map(sources.flatMap((source) => source.data.map((lane) => [lane.key, lane] as const)));
+  const newest = sources.flatMap((source) => source.at ?? []).sort().at(-1) ?? null;
+  return srcAvailable([...entries.values()], newest);
 }
+
+function projectPlan(ctx: ApiContext, reg: Registry, project: Project, spec: Spec | null) {
+  if (spec === null || !spec.statusApproved || reg.getApproval(project.id, spec.hash) === undefined) {
+    return { status: "unapproved" as const, plan: null, completion: null, reason: null };
+  }
+  const stored = readPlan(ctx.forceHome, project.id, spec);
+  if (stored.state !== "valid") {
+    return { status: stored.state, plan: null, completion: null, reason: stored.state === "invalid" ? stored.reason : null };
+  }
+  const receipt = reg.getCompletion(project.id, spec.hash);
+  const completion = project.state === "completed" && receipt?.planHash === stored.hash &&
+    committedHead(project.path) === receipt.head ? receipt : null;
+  return { status: completion === null ? stored.plan.state : "completed" as const, plan: stored.plan, completion, reason: null };
+}
+
 
 function staticFile(staticDir: string | undefined, pathname: string): string | null {
   if (staticDir === undefined || staticDir === "" || !existsSync(staticDir)) return null;
@@ -577,6 +569,7 @@ export function createServer(options: ApiOptions): Server {
     streams.add(res);
     let last = "";
     const tick = (): void => {
+      if (res.writableEnded || res.writableNeedDrain) return;
       try {
         const snapshot = buildSnapshot(ctx, filter);
         // `at` changes every tick; exclude it so identical states emit no diff.
@@ -592,7 +585,7 @@ export function createServer(options: ApiOptions): Server {
     tick();
     const ticker = setInterval(tick, streamIntervalMs);
     const pinger = setInterval(() => {
-      if (!res.writableEnded) res.write(": ping\n\n");
+      if (!res.writableEnded && !res.writableNeedDrain) res.write(": ping\n\n");
     }, heartbeatMs);
     let cleaned = false;
     const cleanup = (): void => {
@@ -696,6 +689,7 @@ export function createServer(options: ApiOptions): Server {
       }
       if (segments.length === 3) {
         const spec = readSpec(project.path);
+        const plan = projectPlan(ctx, reg as Registry, project, spec);
         const progress = guarded("progress", () => progressRows(project.path));
         const taskPairs = guarded("tasks", () => tasks(project.path));
         reply(
@@ -703,13 +697,14 @@ export function createServer(options: ApiOptions): Server {
           srcAvailable(
             {
               project,
+              implementation: plan,
               spec:
                 spec === null
                   ? null
                   : {
                       hash: spec.hash,
                       status: spec.status,
-                      statusApproved: spec.statusApproved,
+                      statusApproved: spec.statusApproved && (reg as Registry).getApproval(id, spec.hash) !== undefined,
                       phases: spec.phases,
                       acIds: spec.acIds,
                       testCommand: spec.testCommand,
@@ -849,7 +844,7 @@ export function createServer(options: ApiOptions): Server {
       reply(
         200,
         guarded("lanes", () =>
-          lanes(roots, ctx.options.lanesDir ?? defaultLanesDir()),
+          ctx.options.lanesDir === undefined ? scopedLanes(ctx, roots) : lanes(roots, ctx.options.lanesDir),
         ),
       );
       return;
@@ -933,14 +928,16 @@ export function createServer(options: ApiOptions): Server {
          ORDER BY at DESC, id DESC LIMIT 50`,
         [id],
       ).map((row) => ({ ...row, passed: row.passed === 1 }));
-      const evidenceText = progressText(project.path) ?? "";
-      const acs = acTable(spec).map((ac) => ({
-        ...ac,
-        evidence: evidenceText
-          .split(/\r?\n/)
-          .filter((line) => line.includes(ac.id))
-          .slice(0, 20),
-      }));
+      const implementation = projectPlan(ctx, reg as Registry, project, spec);
+      const acs = implementation.plan === null
+        ? (spec?.acceptance ?? []).map((item) => ({
+          id: item.id, requirement: item.text, line: item.line, checkIds: [], evidence: [],
+        }))
+        : implementation.plan.conditions.map((condition) => ({
+          id: condition.id, requirement: condition.description, line: condition.source.startLine,
+          checkIds: condition.checkIds,
+          evidence: implementation.completion === null ? [] : condition.checkIds.map((checkId) => `${checkId} passed on ${implementation.completion!.head.slice(0, 12)}`),
+        }));
       reply(
         200,
         srcAvailable(
@@ -948,6 +945,7 @@ export function createServer(options: ApiOptions): Server {
             testCommand: spec?.testCommand ?? null,
             verifications,
             acs,
+            completion: implementation.completion,
             progress: guarded("progress", () => progressRows(project.path)),
           },
           new Date().toISOString(),

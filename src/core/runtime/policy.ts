@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, type Dirent } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 export interface PolicyCtx {
   repo: string;
@@ -13,6 +13,7 @@ export interface PolicyCtx {
   otherHomes: string[];
   allowDomains: string[];
   leasePaths: string[];
+  planDir?: string;
 }
 
 const HERMES_SECRETS = [
@@ -101,12 +102,13 @@ export function writableSet(ctx: PolicyCtx): string[] {
   return [
     ctx.repo,
     ctx.runDir + "/shim",
-    ctx.userHome + "/.local/state/ds",
+    join(ctx.forceHome, "worker-state", ctx.id),
     ctx.forceHome + "/slots",
     ctx.home + "/logs",
     ctx.home + "/spawn-ledger.json",
     ctx.home + "/spawn-ledger.json.lock",
     ...ctx.leasePaths,
+    ...(ctx.planDir === undefined ? [] : [ctx.planDir]),
   ];
 }
 
@@ -119,6 +121,8 @@ export function denyReadSet(ctx: PolicyCtx): string[] {
     ctx.forceHome + "/force.db-shm",
     ...ctx.otherRepos,
     ...ctx.otherHomes,
+    ...ctx.otherHomes.map((home) => join(ctx.forceHome, "worker-state", basename(home))),
+    ...ctx.otherHomes.map((home) => join(ctx.forceHome, "plans", basename(home))),
   ];
 }
 
@@ -152,6 +156,8 @@ export function claudeSettings(ctx: PolicyCtx): ClaudeSettings {
       filesystem: {
         allowWrite: writableSet(ctx),
         denyWrite: [
+          ctx.repo + "/dream_build.md",
+          ctx.runDir + "/plan-tools",
           ctx.home + "/config.yaml",
           ctx.home + "/.env",
           ctx.home + "/SOUL.md",
@@ -208,6 +214,8 @@ export function codexArgs(ctx: PolicyCtx): string[] {
     filesystem.set(path, value);
   };
   for (const path of [
+    ctx.repo + "/dream_build.md",
+    ctx.runDir + "/plan-tools",
     ctx.home + "/config.yaml",
     ctx.home + "/.env",
     ctx.home + "/hooks",
