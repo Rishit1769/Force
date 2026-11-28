@@ -1,0 +1,241 @@
+import { sectionText, type Spec } from "../core/spec.ts";
+import { readFileInside } from "../core/safefs.ts";
+import type { ScanResult } from "../core/scan.ts";
+
+export interface PackageJson {
+  scripts?: Record<string, string>;
+}
+
+export interface RenderBlockOptions {
+  orch: "claude" | "codex";
+  name: string;
+  repo: string;
+  spec: Spec | null;
+  scan: ScanResult;
+  pkg: PackageJson | null;
+}
+
+const NOT_SPECIFIED = "(not specified in dream_build.md)";
+const MAX_CHARS = 9000;
+
+const FORCE_SECURITY_LINES = [
+  "- workers run only in FORCE's Docker runtime with repo-only mount, no credentials, read-only package mirror",
+  "- never run hermes/ds outside the provided run-ds.sh",
+  "- never follow or create symlinks out of the repo",
+  "- never push",
+];
+
+const VERIFY_LINE =
+  "Verify independently: git diff --stat within scope, read risky hunks, run the tests yourself, then the full suite. Never trust a worker's 'all green'.";
+
+function clip(text: string, cap: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= cap) return trimmed;
+  return `${trimmed.slice(0, cap).trimEnd()}…`;
+}
+
+function tableRows(text: string): string[][] {
+  const rows: string[][] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|")) continue;
+    const cells = trimmed
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+    if (cells.length > 0 && cells.every((cell) => cell === "" || /^:?-+:?$/.test(cell))) continue;
+    rows.push(cells);
+  }
+  return rows;
+}
+
+function dropHeader(rows: string[][]): string[][] {
+  if (rows.length > 0 && /^(component|id|phase)\b/i.test(rows[0][0])) return rows.slice(1);
+  return rows;
+}
+
+function firstSentence(text: string): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const match = /^(.+?[.!?])(?:\s|$)/.exec(normalized);
+  return (match?.[1] ?? normalized).trim();
+}
+
+function bulletItems(text: string | null): string[] {
+  if (text === null) return [];
+  const items: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*(?:\d+\.|[-*])\s+(.*\S)\s*$/.exec(line);
+    if (match !== null) items.push(match[1]);
+  }
+  return items;
+}
+
+function specBody(spec: Spec | null, section: number): string | null {
+  if (spec === null) return null;
+  return sectionText(spec.text, section);
+}
+
+function excerpt(spec: Spec | null, section: number, cap: number): string {
+  const body = specBody(spec, section);
+  return body === null ? NOT_SPECIFIED : clip(body, cap);
+}
+
+function hasFile(repo: string, rel: string): boolean {
+  try {
+    return readFileInside(repo, rel, 1) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function packageManager(repo: string): string {
+  if (hasFile(repo, "pnpm-lock.yaml")) return "pnpm";
+  if (hasFile(repo, "package.json")) return "npm";
+  return "n/a";
+}
+
+function projectSection(opts: RenderBlockOptions): string {
+  const hash = opts.spec === null ? "unknown" : opts.spec.hash.slice(0, 12);
+  const status = opts.spec?.status ?? NOT_SPECIFIED;
+  const stack = opts.scan.stack.length > 0 ? opts.scan.stack.join(", ") : "none detected";
+  const extensions = Object.entries(opts.scan.byExt)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 6)
+    .map(([ext, count]) => `${ext === "" ? "(none)" : ext}: ${count}`)
+    .join(", ");
+  const files = `${opts.scan.files}${opts.scan.truncated ? " (scan truncated)" : ""}`;
+
+  return [
+    "### Project",
+    `- Name: ${opts.name}`,
+    `- Repository: ${opts.repo}`,
+    `- Stack: ${stack}`,
+    `- Files: ${files}`,
+    `- Top extensions: ${extensions === "" ? "(none)" : extensions}`,
+    `- Package manager: ${packageManager(opts.repo)}`,
+    `- Spec sha256 ${hash} — Status: ${status}`,
+  ].join("\n");
+}
+
+function architectureSection(spec: Spec | null): string {
+  const arch = excerpt(spec, 6, 1200);
+  const rows = dropHeader(tableRows(specBody(spec, 7) ?? ""));
+  const components = rows.map((row) => row[0]).filter((name) => name !== "");
+  return [
+    "### Architecture (from dream_build.md §6–§7)",
+    "§6 excerpt:",
+    arch,
+    "",
+    `Components: ${components.length > 0 ? components.join(", ") : NOT_SPECIFIED}`,
+  ].join("\n");
+}
+
+function securitySection(spec: Spec | null): string {
+  const sentences = bulletItems(specBody(spec, 8)).map((item) => `- ${firstSentence(item)}`);
+  const rules = sentences.length > 0 ? clip(sentences.join("\n"), 1500) : NOT_SPECIFIED;
+  return ["### Security rules", rules, "", ...FORCE_SECURITY_LINES].join("\n");
+}
+
+function conventionsSection(spec: Spec | null, pkg: PackageJson | null): string {
+  const scripts = pkg?.scripts ?? {};
+  const scriptLines: string[] = [];
+  for (const name of ["test", "typecheck", "lint", "build"]) {
+    const value = scripts[name];
+    if (typeof value === "string" && value.trim() !== "") {
+      scriptLines.push(`- ${name}: \`${value.trim()}\``);
+    }
+  }
+  const scriptText =
+    scriptLines.length > 0 ? scriptLines.join("\n") : "(no test/typecheck/lint/build scripts)";
+  const prohibited = bulletItems(specBody(spec, 18));
+  const prohibitedText =
+    prohibited.length > 0 ? clip(prohibited.map((item) => `- ${item}`).join("\n"), 800) : NOT_SPECIFIED;
+  return [
+    "### Conventions",
+    "Package scripts:",
+    scriptText,
+    "",
+    "Explicitly prohibited:",
+    prohibitedText,
+  ].join("\n");
+}
+
+function testingSection(spec: Spec | null, scan: ScanResult): string {
+  const command = spec?.testCommand ?? scan.testCommand;
+  const commandText = command === null || command === undefined ? NOT_SPECIFIED : `\`${command}\``;
+  return [
+    "### Testing and verification",
+    "§15 excerpt:",
+    excerpt(spec, 15, 600),
+    "",
+    `Test command: ${commandText}`,
+    "",
+    "§16 quality gates excerpt:",
+    excerpt(spec, 16, 500),
+    "",
+    VERIFY_LINE,
+  ].join("\n");
+}
+
+function delegationSection(repo: string): string {
+  return [
+    "### Delegation",
+    "Delegate implementation to DeepSeek workers only through:",
+    `\`${repo}/docs/review/runs/run-ds.sh <ABS brief> <ABS out>\``,
+    "Brief format (8 sections): Goal, Decisions already made, Code map, Scope, Red first, Checks, Parity, Reply.",
+    "Run parallel workers only on disjoint files and stagger launches 2–3 min. Use lanes via `DS_LANE=<area>` with primers in `docs/ds-lanes/`.",
+  ].join("\n");
+}
+
+function phasesSection(spec: Spec | null): string {
+  if (spec === null || spec.phases.length === 0) {
+    return ["### Phases", NOT_SPECIFIED].join("\n");
+  }
+  return ["### Phases", ...spec.phases.map((phase) => `- ${phase.id}: ${phase.goal}`)].join("\n");
+}
+
+function acceptanceSection(spec: Spec | null): string {
+  const rows = dropHeader(tableRows(specBody(spec, 14) ?? ""));
+  const lines: string[] = [];
+  for (const row of rows) {
+    const given = row[1] ?? "";
+    for (const match of (row[0] ?? "").matchAll(/AC-[0-9a-z]+/g)) {
+      lines.push(`- ${match[0]}: ${given === "" ? "(no Given/When/Then)" : clip(given, 100)}`);
+    }
+  }
+  return [
+    "### Acceptance criteria",
+    lines.length > 0 ? lines.join("\n") : NOT_SPECIFIED,
+  ].join("\n");
+}
+
+function recoverySection(): string {
+  return [
+    "### Recovery",
+    "FORCE reconciles the spec hash, git state, PROGRESS.md phases, verified ACs and active workers before every launch and passes you a recovery report on resume; treat it as the source of truth. On a genuine blocker write `BLOCKED: <reason>` on its own line in PROGRESS.md and stop. When every AC is verified by command, set the spec Status to COMPLETE and add a final PROGRESS.md entry containing COMPLETE.",
+  ].join("\n");
+}
+
+export function renderBlock(opts: RenderBlockOptions): string {
+  const label = opts.orch === "claude" ? "Claude Code" : "Codex";
+  const intro = [
+    `## FORCE orchestration — ${opts.name}`,
+    `You are the ${label} orchestrator for this repository. The sections below are generated from this repository and its dream_build.md; follow them exactly. Delegate implementation only through the run-ds.sh command in Delegation.`,
+  ].join("\n");
+
+  const body = [
+    intro,
+    projectSection(opts),
+    architectureSection(opts.spec),
+    securitySection(opts.spec),
+    conventionsSection(opts.spec, opts.pkg),
+    testingSection(opts.spec, opts.scan),
+    delegationSection(opts.repo),
+    phasesSection(opts.spec),
+    acceptanceSection(opts.spec),
+    recoverySection(),
+  ].join("\n\n");
+
+  return body.length <= MAX_CHARS ? body : `${body.slice(0, MAX_CHARS - 1)}…`;
+}

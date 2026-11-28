@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { extname, join } from "node:path";
 import { forceHome } from "../core/paths.ts";
-import { openRegistry, type Project } from "../core/registry.ts";
+import { openRegistry } from "../core/registry.ts";
 import { PathEscapeError, readFileInside, writeFileInside } from "../core/safefs.ts";
-import { readSpec, type Spec } from "../core/spec.ts";
+import { safeScan, type ScanResult } from "../core/scan.ts";
+import { readSpec } from "../core/spec.ts";
+import { renderBlock, type PackageJson } from "./blockcontent.ts";
 import { resolveRepo } from "./common.ts";
 import { type CliIo, defaultIo } from "./init.ts";
 
@@ -23,25 +25,33 @@ function occurrenceCount(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
-function renderBlock(project: Project, spec: Spec | null, orchestrator: string): string {
-  const hash = (project.specHash ?? spec?.hash ?? "unknown").slice(0, 12);
-  const testCommand = spec?.testCommand ?? "see dream_build.md §15";
-  const phases =
-    spec !== null && spec.phases.length > 0
-      ? spec.phases.map((phase) => phase.id).join(", ")
-      : "none listed";
-  const body = [
-    `## FORCE orchestration — ${project.name}`,
-    `You are the ${orchestrator} orchestrator for this repository. Follow ~/ds-lab/WORKFLOW.md exactly. Summary:`,
-    `- dream_build.md is the authoritative spec (sha256 ${hash}, recorded by force init). Build nothing outside it.`,
-    "- Delegate implementation to DeepSeek workers only through `docs/review/runs/run-ds.sh <ABS brief> <ABS out>`; briefs live in docs/review/briefs/ (8 sections, under ~6k chars); done = `EXIT=` line in the out file.",
-    "- Workers run in FORCE's isolated runtime (Docker, repo-only mount, no credentials, read-only package mirror). Never try to run workers another way.",
-    `- Verify independently: git diff --stat within scope, read risky hunks, run the tests yourself (\`${testCommand}\`), then the full suite.`,
-    "- Commit locally per phase and append PROGRESS.md (phase, briefs, worker session ids, test numbers). Never push.",
-    "- Stop only for architecture/security deviations or genuine blockers: write `BLOCKED: <reason>` in PROGRESS.md and stop.",
-    `Phases: ${phases}`,
-  ];
-  return [BEGIN, ...body, END].join("\n");
+function readPackageJson(root: string): PackageJson | null {
+  const text = readFileInside(root, "package.json");
+  if (text === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null) return parsed as PackageJson;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function scanWithoutManagedFile(scan: ScanResult, root: string, file: string): ScanResult {
+  let present = false;
+  try {
+    present = lstatSync(join(root, file)).isFile();
+  } catch {
+    present = false;
+  }
+  if (!present) return scan;
+
+  const ext = extname(file).toLowerCase();
+  const byExt = { ...scan.byExt };
+  const count = byExt[ext] ?? 0;
+  if (count <= 1) delete byExt[ext];
+  else byExt[ext] = count - 1;
+  return { ...scan, files: Math.max(0, scan.files - 1), byExt };
 }
 
 type Merge = { kind: "content"; text: string } | { kind: "malformed" };
@@ -106,7 +116,18 @@ async function cmdManagedDoc(
       return 3;
     }
 
-    const block = renderBlock(project, readSpec(root), orchestrator);
+    const block = [
+      BEGIN,
+      renderBlock({
+        orch: orchestrator === "Claude Code" ? "claude" : "codex",
+        name: project.name,
+        repo: root,
+        spec: readSpec(root),
+        scan: scanWithoutManagedFile(safeScan(root), root, file),
+        pkg: readPackageJson(root),
+      }),
+      END,
+    ].join("\n");
 
     let existing: string | null;
     try {

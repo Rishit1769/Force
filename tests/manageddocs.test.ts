@@ -140,12 +140,16 @@ test("user text above and below the block is preserved byte-for-byte", async (t)
   assert.equal(updated.code, 0);
   const after = readFileSync(join(repo, "CLAUDE.md"), "utf8");
 
+  const currentHash = readSpec(repo)?.hash;
+  assert.ok(currentHash !== undefined);
+
   assert.ok(after.startsWith(`${top}\n`), "top user text preserved");
   assert.ok(after.endsWith(bottom), "bottom user text preserved");
   assert.equal(countOccurrences(after, BEGIN), 1);
   assert.equal(countOccurrences(after, END), 1);
-  assert.match(after, /^Phases: P1, P2$/m);
-  assert.match(after, new RegExp(`sha256 ${initHash.slice(0, 12)}`));
+  assert.match(after, /^- P1: core$/m);
+  assert.match(after, /^- P2: cli$/m);
+  assert.match(after, new RegExp(`sha256 ${currentHash.slice(0, 12)}`));
 
   const files = backups(home, repo);
   assert.equal(files.length, 1);

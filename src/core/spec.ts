@@ -48,6 +48,26 @@ function sectionLines(lines: string[], prefix: string): string[] {
   return start === -1 ? [] : lines.slice(start);
 }
 
+export function sectionText(specText: string, n: number): string | null {
+  const lines = specText.split(/\r?\n/);
+  const prefix = `${n}.`;
+  let start = -1;
+  let level = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const heading = parseHeading(lines[i]);
+    if (heading === null) continue;
+    if (start === -1) {
+      if (heading.text.startsWith(prefix)) {
+        start = i + 1;
+        level = heading.level;
+      }
+      continue;
+    }
+    if (heading.level <= level) return lines.slice(start, i).join("\n").trim();
+  }
+  return start === -1 ? null : lines.slice(start).join("\n").trim();
+}
+
 function tableRows(lines: string[]): string[][] {
   const rows: string[][] = [];
   for (const line of lines) {
