@@ -82,7 +82,7 @@ test("unknown command exits 2 with the documented message", () => {
   assert.equal(r.stderr, "Unknown command: bogus. Run 'force help'.\n");
 });
 
-const NOT_IMPLEMENTED = ["claude", "codex", "dashboard"] as const;
+const NOT_IMPLEMENTED: readonly string[] = [];
 
 for (const cmd of NOT_IMPLEMENTED) {
   test(`force ${cmd} is not implemented yet, exit 1`, () => {
@@ -111,6 +111,23 @@ test("force claude.md and agents.md in an unregistered repo exit 3", () => {
   execFileSync("git", ["init", "-q", repo], { stdio: "ignore" });
   try {
     for (const cmd of ["claude.md", "agents.md"]) {
+      const r = run([cmd], repo, { ...process.env, FORCE_HOME: home });
+      assert.equal(r.status, 3);
+      assert.equal(r.stdout, "");
+      assert.equal(r.stderr, "Run force init first.\n");
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("force claude and codex in an unregistered repo exit 3", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "force-cli-home-")));
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "force-cli-")));
+  execFileSync("git", ["init", "-q", repo], { stdio: "ignore" });
+  try {
+    for (const cmd of ["claude", "codex"]) {
       const r = run([cmd], repo, { ...process.env, FORCE_HOME: home });
       assert.equal(r.status, 3);
       assert.equal(r.stdout, "");

@@ -1,22 +1,22 @@
 import { cmdInit } from "./init.ts";
 import { cmdAgentsMd, cmdClaudeMd } from "./manageddocs.ts";
 import { cmdStatus } from "./status.ts";
+import { cmdDashboard } from "./dashboard.ts";
+import { cmdLaunch, defaultLaunchIo } from "./launch.ts";
+import type { Orchestrator } from "../core/registry.ts";
 
 export type CommandFn = (args: string[]) => Promise<number>;
 
-function notImplemented(name: string): CommandFn {
-  return async () => {
-    process.stderr.write(`force ${name}: not implemented yet\n`);
-    return 1;
-  };
+function launcher(orch: Orchestrator): CommandFn {
+  return (args) => cmdLaunch(orch, args, defaultLaunchIo());
 }
 
 export const COMMANDS: Record<string, CommandFn> = {
   init: cmdInit,
   "claude.md": cmdClaudeMd,
   "agents.md": cmdAgentsMd,
-  claude: notImplemented("claude"),
-  codex: notImplemented("codex"),
+  claude: launcher("claude"),
+  codex: launcher("codex"),
   status: cmdStatus,
-  dashboard: notImplemented("dashboard"),
+  dashboard: cmdDashboard,
 };

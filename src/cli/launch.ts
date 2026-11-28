@@ -1,0 +1,1054 @@
+import {
+  execFileSync,
+  spawn as spawnProcess,
+  type ChildProcess,
+  type SpawnOptions,
+} from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { auditMainHermes, auditProxyLog, auditWorkerSessions, type Finding } from "../core/audit.ts";
+import { acquireLock, releaseLock } from "../core/lock.ts";
+import { forceHome, projectId } from "../core/paths.ts";
+import { renderPrompt } from "../core/prompts.ts";
+import { reconcile, renderRecovery, type RecoveryReport } from "../core/reconcile.ts";
+import { buildRedactor } from "../core/redact.ts";
+import {
+  ALLOWED_TRANSITIONS,
+  openRegistry,
+  type Orchestrator,
+  type ProjectState,
+  type PromptKind,
+  type Registry,
+} from "../core/registry.ts";
+import { listEscapingSymlinks, readFileInside, removeSymlink } from "../core/safefs.ts";
+import { readSpec } from "../core/spec.ts";
+import { loadForceConfig, type ForceConfig } from "../core/runtime/config.ts";
+import {
+  ensureNetworks as ensureNetworksReal,
+  ensureProxy as ensureProxyReal,
+  type EnsureProxyOptions,
+} from "../core/runtime/docker.ts";
+import {
+  canary as canaryReal,
+  runGate as runGateReal,
+  type CanaryResult,
+  type GateContext,
+  type GateResult,
+} from "../core/runtime/gate.ts";
+import { startGateway as startGatewayReal, type GatewayHandle } from "../core/runtime/gateway.ts";
+import {
+  ensureProjectHome as ensureProjectHomeReal,
+  projectHermesHome,
+  type ProjectHomeResult,
+} from "../core/runtime/hermesHome.ts";
+import { assertNoBypass, claudeSettings, codexArgs, findLeasePaths } from "../core/runtime/policy.ts";
+import { resolveRepo } from "./common.ts";
+import { defaultIo, type CliIo } from "./init.ts";
+
+const GUARDIAN_MS = 10_000;
+const KILL_GRACE_MS = 10_000;
+const VERIFY_TIMEOUT_MS = 30 * 60 * 1000;
+const USAGE_TIMEOUT_MS = 20_000;
+
+const MODELS: Record<Orchestrator, string> = {
+  claude: "claude-opus-5-5",
+  codex: "gpt-6.2-sol",
+};
+
+/** Injectable seams; production defaults wire the real modules. */
+export interface LaunchDeps {
+  gate: (ctx: GateContext) => GateResult;
+  startGateway: (home: string) => GatewayHandle;
+  ensureNetworks: (id: string) => void;
+  ensureProxy: (opts: EnsureProxyOptions) => void;
+  canary: (home: string, repo: string, cfg: ForceConfig) => CanaryResult;
+  ensureProjectHome: (opts: { repo: string; id: string; cfg: ForceConfig }) => ProjectHomeResult;
+  runDocker: (args: string[], timeoutMs: number) => { status: number | null };
+  /** Raw `hermes usage ... --json` payload; throwing means "unreadable". */
+  usage: (bin: string) => unknown;
+  which: (bin: string) => string | null;
+  reconcile: (args: Parameters<typeof reconcile>[0]) => RecoveryReport;
+  guardianIntervalMs: number;
+  killGraceMs: number;
+}
+
+export interface LaunchIo extends CliIo {
+  spawn: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
+  now: () => number;
+  deps?: Partial<LaunchDeps>;
+}
+
+export function defaultLaunchDeps(): LaunchDeps {
+  return {
+    gate: runGateReal,
+    startGateway: startGatewayReal,
+    ensureNetworks: ensureNetworksReal,
+    ensureProxy: ensureProxyReal,
+    canary: canaryReal,
+    ensureProjectHome: (opts) => ensureProjectHomeReal(opts),
+    runDocker: (args, timeoutMs) => {
+      try {
+        execFileSync("docker", args, {
+          encoding: "utf8",
+          timeout: timeoutMs,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        return { status: 0 };
+      } catch (error) {
+        const status = (error as { status?: unknown }).status;
+        return { status: typeof status === "number" ? status : 1 };
+      }
+    },
+    usage: (bin) =>
+      JSON.parse(
+        execFileSync(bin, ["usage", "--provider", "opencode-go", "--json"], {
+          encoding: "utf8",
+          timeout: USAGE_TIMEOUT_MS,
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      ) as unknown,
+    which: (bin) => {
+      try {
+        const found = execFileSync("which", [bin], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        return found === "" ? null : found;
+      } catch {
+        return null;
+      }
+    },
+    reconcile: (args) => reconcile(args),
+    guardianIntervalMs: GUARDIAN_MS,
+    killGraceMs: KILL_GRACE_MS,
+  };
+}
+
+export function defaultLaunchIo(): LaunchIo {
+  return {
+    ...defaultIo(),
+    spawn: (command, args, options) => spawnProcess(command, args, options),
+    now: () => Date.now(),
+    deps: defaultLaunchDeps(),
+  };
+}
+
+function resolveDeps(overrides: Partial<LaunchDeps> | undefined): LaunchDeps {
+  return { ...defaultLaunchDeps(), ...overrides };
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function shortestStatePath(from: ProjectState, to: ProjectState): ProjectState[] | null {
+  if (from === to) return [];
+  const seen = new Set<ProjectState>([from]);
+  const queue: ProjectState[][] = [[from]];
+  while (queue.length > 0) {
+    const path = queue.shift() as ProjectState[];
+    const current = path[path.length - 1];
+    for (const next of ALLOWED_TRANSITIONS[current] ?? []) {
+      if (seen.has(next)) continue;
+      const candidate = [...path, next];
+      if (next === to) return candidate.slice(1);
+      seen.add(next);
+      queue.push(candidate);
+    }
+  }
+  return null;
+}
+
+/**
+ * Move to `to` through legal intermediate states (the registry state machine
+ * refuses `ready -> blocked` directly, for example). Silent when already there.
+ */
+function setStateVia(
+  reg: Registry,
+  id: string,
+  to: ProjectState,
+  reason: string | null = null,
+): void {
+  const project = reg.getProject(id);
+  if (project === undefined) return;
+  const path = shortestStatePath(project.state, to);
+  if (path === null) {
+    reg.setState(id, to, reason);
+    return;
+  }
+  for (const step of path) {
+    reg.setState(id, step, step === to ? reason : null);
+  }
+}
+
+function makeRunId(now: number): string {
+  const d = new Date(now);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  const stamp =
+    `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}` +
+    `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `r-${stamp}-${randomBytes(3).toString("hex")}`;
+}
+
+function readAllowList(file: string): { entries: string[]; invalid: string[] } {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return { entries: [], invalid: [] };
+  }
+  const entries: string[] = [];
+  const invalid: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (!/^[a-z0-9.-]+$/.test(line)) {
+      invalid.push(line);
+      continue;
+    }
+    if (!entries.includes(line)) entries.push(line);
+  }
+  return { entries, invalid };
+}
+
+interface QuotaWindow {
+  name: string;
+  usedPercent: number;
+}
+
+/** Best-effort extraction of `windows[].used_percent`; null when unreadable. */
+function quotaWindows(report: unknown): QuotaWindow[] | null {
+  if (typeof report !== "object" || report === null) return null;
+  const windows = (report as { windows?: unknown }).windows;
+  if (!Array.isArray(windows)) return null;
+  const found: QuotaWindow[] = [];
+  windows.forEach((entry, index) => {
+    if (typeof entry !== "object" || entry === null) return;
+    const record = entry as Record<string, unknown>;
+    const raw = record.used_percent ?? record.usedPercent ?? record.used_pct;
+    const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
+    if (!Number.isFinite(value)) return;
+    const label = [record.name, record.window, record.label, record.id].find(
+      (candidate): candidate is string => typeof candidate === "string" && candidate !== "",
+    );
+    found.push({ name: label ?? `window ${index + 1}`, usedPercent: value });
+  });
+  return found;
+}
+
+function toolNameFrom(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  for (const key of ["tool_name", "toolName", "name", "tool"]) {
+    const candidate = record[key];
+    if (typeof candidate === "string" && candidate !== "") return candidate;
+  }
+  return null;
+}
+
+function firstToolUseName(event: Record<string, unknown>): string | null {
+  const msg = event.message;
+  if (typeof msg !== "object" || msg === null) return null;
+  const content = (msg as { content?: unknown }).content;
+  if (!Array.isArray(content)) return null;
+  for (const block of content) {
+    if (typeof block !== "object" || block === null) continue;
+    const record = block as Record<string, unknown>;
+    if (record.type === "tool_use" && typeof record.name === "string") return record.name;
+  }
+  return null;
+}
+
+function clip(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+function installShim(installDir: string, home: string): void {
+  const source = join(installDir, "runtime", "bin", "ds");
+  const target = join(home, "bin", "ds");
+  let content: Buffer;
+  try {
+    content = readFileSync(source);
+  } catch {
+    return;
+  }
+  mkdirSync(join(home, "bin"), { recursive: true, mode: 0o700 });
+  let same = false;
+  try {
+    same = readFileSync(target).equals(content);
+  } catch {
+    same = false;
+  }
+  if (same) return;
+  writeFileSync(target, content, { mode: 0o755 });
+  chmodSync(target, 0o755);
+}
+
+/**
+ * `force claude` / `force codex`: preflight, isolation gate, spawn, guardian
+ * and the run state machine. Fails closed: nothing spawns before the gate.
+ */
+export async function cmdLaunch(
+  orch: Orchestrator,
+  args: string[],
+  io: LaunchIo,
+): Promise<number> {
+  const fresh = args.includes("--fresh");
+  const assumeYes = args.includes("--yes");
+  const deps = resolveDeps(io.deps);
+  const say = (line: string): void => {
+    io.stdout.write(`${line}\n`);
+  };
+  const warn = (line: string): void => {
+    io.stderr.write(`${line}\n`);
+  };
+
+  const repo = resolveRepo(io);
+  if (repo === null) {
+    warn("Not a git repository.");
+    return 2;
+  }
+
+  const reg = openRegistry();
+  let runId = "";
+  let locked = false;
+  let lockProject: string | null = null;
+  try {
+    // ---- 1. registration -------------------------------------------------
+    const project = reg.getProjectByPath(repo) ?? reg.getProject(projectId(repo));
+    if (project === undefined) {
+      warn("Run force init first.");
+      return 3;
+    }
+    const id = project.id;
+    lockProject = id;
+
+    // ---- 2. completed ----------------------------------------------------
+    if (project.state === "completed") {
+      say("Project is completed. Nothing to do.");
+      return 0;
+    }
+
+    // ---- 3. spec + approval ---------------------------------------------
+    const spec = readSpec(repo);
+    if (spec === null) {
+      warn("No dream_build.md.");
+      return 3;
+    }
+    if (project.specHash !== null && project.specHash !== spec.hash) {
+      setStateVia(reg, id, "awaiting_approval", "spec changed since approval");
+      warn(
+        `dream_build.md changed since approval (hash ${project.specHash.slice(0, 8)} → ` +
+          `${spec.hash.slice(0, 8)}). Re-approve with force init.`,
+      );
+      return 3;
+    }
+    if (reg.getApproval(id, spec.hash) === undefined) {
+      warn("dream_build.md is not approved. Set Status to APPROVED and run force init in a terminal.");
+      return 3;
+    }
+
+    // ---- 4. binaries -----------------------------------------------------
+    for (const bin of [orch, "hermes", "ds", "docker"]) {
+      if (deps.which(bin) === null) {
+        warn(`${bin} not found on PATH.`);
+        return 3;
+      }
+    }
+
+    // ---- 5. quota (best effort) -----------------------------------------
+    if (!assumeYes) {
+      let report: unknown = null;
+      let readable = true;
+      try {
+        report = deps.usage("hermes");
+      } catch {
+        readable = false;
+      }
+      const windows = readable ? quotaWindows(report) : null;
+      if (windows === null) {
+        warn("Quota check failed; continuing without the OpenCode Go usage window.");
+      } else {
+        const hot = windows.find((window) => window.usedPercent >= 95);
+        if (hot !== undefined) {
+          warn(
+            `OpenCode Go quota window ${hot.name} is ${hot.usedPercent}% used (>= 95%). ` +
+              "Re-run with --yes to continue.",
+          );
+          return 3;
+        }
+      }
+    }
+
+    // ---- 6. lock ---------------------------------------------------------
+    runId = makeRunId(io.now());
+    const acquired = acquireLock(reg, id, runId, orch);
+    if (!acquired.ok) {
+      const holder = acquired.holder;
+      warn(`${repo} is locked by ${holder.orchestrator} pid ${holder.pid} since ${holder.acquiredAt}.`);
+      return 3;
+    }
+    locked = true;
+    if (acquired.stale === true) {
+      say(`Stale lock from pid ${acquired.holder.pid} cleared.`);
+    }
+
+    // ---- 7. reconcile ----------------------------------------------------
+    const startMs = io.now();
+    const prevRun = reg.latestRun(id);
+    let report: RecoveryReport | null = null;
+    if (prevRun !== undefined || ["interrupted", "failed", "blocked"].includes(project.state)) {
+      report = deps.reconcile({
+        repo,
+        projectId: id,
+        reg,
+        hermesHome: projectHermesHome(id),
+      });
+      if (report.activeWorkers.length > 0) {
+        warn(`Workers still running for ${repo}: ${report.activeWorkers.length}. Wait or stop them first.`);
+        return 3;
+      }
+      reg.addRecovery({ projectId: id, reportJson: JSON.stringify(report) });
+    }
+
+    // ---- 8. runtime ------------------------------------------------------
+    const home = forceHome();
+    let cfg: ForceConfig;
+    let projectHome: string;
+    let configHash: string;
+    let allowConnect: string[] = [];
+    try {
+      cfg = loadForceConfig(home);
+      const ensured = deps.ensureProjectHome({ repo, id, cfg });
+      projectHome = ensured.home;
+      configHash = ensured.configHash;
+      deps.ensureNetworks(id);
+      const allow = readAllowList(join(home, "projects", id, "egress.allow"));
+      allowConnect = allow.entries;
+      if (allow.invalid.length > 0) {
+        warn(`Ignoring invalid egress.allow entries: ${allow.invalid.join(", ")}`);
+      }
+      const installDir = fileURLToPath(new URL("../../", import.meta.url));
+      deps.ensureProxy({
+        id,
+        allowConnect,
+        proxyDir: join(installDir, "runtime", "proxy"),
+        logDir: join(home, "logs", "egress"),
+        image: cfg.worker.image,
+      });
+      reg.upsertRuntime({
+        projectId: id,
+        hermesHome: projectHome,
+        configHash,
+        network: `force-int-${id}`,
+        proxy: `force-proxy-${id}`,
+        egressAllow: allowConnect.join(","),
+      });
+      installShim(installDir, home);
+    } catch (error) {
+      warn(`Runtime setup failed: ${message(error)}`);
+      return 3;
+    }
+
+    // ---- 9. run directory ------------------------------------------------
+    const runDir = join(home, "runs", runId);
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    chmodSync(runDir, 0o700);
+    mkdirSync(join(runDir, "shim"), { recursive: true, mode: 0o700 });
+    const eventsPath = join(runDir, "events.jsonl");
+    writeFileSync(eventsPath, "");
+
+    // ---- 10./11. gateway + isolation gate --------------------------------
+    let gateway: GatewayHandle | null = null;
+    let gate: GateResult;
+    let canaryResult: CanaryResult;
+    try {
+      gateway = deps.startGateway(projectHome);
+      gate = deps.gate({
+        id,
+        repo,
+        home: projectHome,
+        configHash,
+        cfg,
+        allowConnect,
+        gatewayPid: gateway.child.pid,
+      });
+    } catch (error) {
+      gate = { ok: false, results: [{ check: "gateway.start", ok: false, detail: clip(message(error), 300) }] };
+    }
+    try {
+      canaryResult = deps.canary(projectHome, repo, cfg);
+    } catch (error) {
+      canaryResult = { ok: false, detail: clip(message(error), 300) };
+    }
+    for (const entry of gate.results) {
+      reg.addGateResult({
+        checkName: entry.check,
+        ok: entry.ok,
+        detail: entry.detail,
+        projectId: id,
+        runId,
+      });
+    }
+    reg.addGateResult({
+      checkName: "canary",
+      ok: canaryResult.ok,
+      detail: canaryResult.detail,
+      projectId: id,
+      runId,
+    });
+    const failedChecks = [
+      ...gate.results.filter((entry) => !entry.ok).map((entry) => entry.check),
+      ...(canaryResult.ok ? [] : ["canary"]),
+    ];
+    if (!gate.ok || !canaryResult.ok) {
+      if (gateway !== null) gateway.stop();
+      const detail = failedChecks.join(", ");
+      setStateVia(reg, id, "blocked", `isolation check failed: ${detail}`);
+      reg.addSecurityEvent({
+        severity: "high",
+        kind: "isolation_gate_failed",
+        detail,
+        projectId: id,
+        runId,
+      });
+      warn(`Isolation check failed: ${detail}`);
+      return 3;
+    }
+
+    // ---- 12. sandbox policy ---------------------------------------------
+    const others = reg.listProjects().filter((entry) => entry.id !== id);
+    const ctx = {
+      repo,
+      id,
+      home: projectHome,
+      runDir,
+      forceHome: home,
+      userHome: homedir(),
+      otherRepos: others.map((entry) => entry.path),
+      otherHomes: others.map((entry) => projectHermesHome(entry.id)),
+      allowDomains: cfg.orchestrator.allowDomains,
+      leasePaths: findLeasePaths(projectHome),
+    };
+    let settingsFile = "";
+    let policyArgs: string[] = [];
+    try {
+      if (orch === "claude") {
+        settingsFile = join(runDir, "claude-settings.json");
+        writeFileSync(settingsFile, `${JSON.stringify(claudeSettings(ctx), null, 2)}\n`, {
+          mode: 0o600,
+        });
+        chmodSync(settingsFile, 0o600);
+      } else {
+        policyArgs = codexArgs(ctx);
+      }
+    } catch (error) {
+      warn(`Sandbox policy generation failed: ${message(error)}`);
+      if (gateway !== null) gateway.stop();
+      return 3;
+    }
+
+    // ---- 13. prompt ------------------------------------------------------
+    const promptKind: PromptKind =
+      prevRun !== undefined && project.state !== "ready" ? "resume" : "start";
+    const prompt = renderPrompt({
+      kind: promptKind,
+      orchestrator: orch,
+      repo,
+      name: project.name,
+      specHash: spec.hash,
+      testCommand: spec.testCommand,
+      phases: spec.phases.map((phase) => phase.id),
+      recovery: report === null ? undefined : renderRecovery(report),
+      prevRun:
+        prevRun === undefined
+          ? undefined
+          : {
+              id: prevRun.id,
+              state: prevRun.endState ?? project.state,
+              exitCode: prevRun.exitCode,
+            },
+    });
+    const promptFile = join(runDir, "prompt.md");
+    writeFileSync(promptFile, prompt.endsWith("\n") ? prompt : `${prompt}\n`);
+
+    // ---- 14. resume decision --------------------------------------------
+    const resumeSid =
+      prevRun !== undefined &&
+      prevRun.orchestrator === orch &&
+      typeof prevRun.sessionId === "string" &&
+      prevRun.sessionId !== "" &&
+      !fresh
+        ? prevRun.sessionId
+        : null;
+
+    // ---- 15. argv --------------------------------------------------------
+    const newSessionId = randomUUID();
+    const codexTail = [
+      "-p",
+      "dslab",
+      "--skip-git-repo-check",
+      "--json",
+      "-o",
+      join(runDir, "last.md"),
+      ...policyArgs,
+      "-",
+    ];
+    let argv: string[];
+    if (orch === "claude") {
+      argv = [
+        "-p",
+        "--model",
+        MODELS.claude,
+        "--effort",
+        "low",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+        "--settings",
+        settingsFile,
+        "--append-system-prompt-file",
+        promptFile,
+      ];
+      if (resumeSid !== null) argv.push("--resume", resumeSid);
+      else argv.push("--session-id", newSessionId);
+    } else if (resumeSid !== null) {
+      argv = ["exec", "resume", resumeSid, ...codexTail];
+    } else {
+      argv = ["exec", "-p", "dslab", "-C", repo, ...codexTail];
+    }
+    try {
+      assertNoBypass(argv);
+    } catch (error) {
+      warn(message(error));
+      if (gateway !== null) gateway.stop();
+      return 3;
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...io.env,
+      HERMES_HOME: projectHome,
+      DS_TOOLSETS: "terminal,file,todo",
+      FORCE_RUN_ID: runId,
+      FORCE_PROJECT_ID: id,
+      FORCE_RUN_DIR: runDir,
+      FORCE_REPO: repo,
+      FORCE_HOME_DIR: home,
+      FORCE_MAX_WORKERS: String(cfg.worker.maxConcurrent),
+      PATH: `${join(home, "bin")}:${io.env.PATH ?? ""}`,
+    };
+
+    // ---- 16./17. spawn, record, stream ----------------------------------
+    const redact = buildRedactor([join(homedir(), ".hermes", ".env"), join(projectHome, ".env")]);
+    const stdoutLog = join(runDir, "stdout.log");
+    const stderrLog = join(runDir, "stderr.log");
+    let denialTool: string | null = null;
+    let sessionId: string | null = resumeSid;
+    let spawnError: Error | null = null;
+
+    const trackSession = (value: string): void => {
+      if (value === "") return;
+      sessionId = value;
+      if (reg.getRun(runId) !== undefined) reg.updateRun(runId, { sessionId: value });
+    };
+
+    const handleEvent = (event: Record<string, unknown>, safeLine: string): string => {
+      let label = typeof event.type === "string" ? event.type : "event";
+      if (orch === "claude") {
+        if (event.type === "system" && event.subtype === "init") {
+          const sid = typeof event.session_id === "string" ? event.session_id : "";
+          trackSession(sid);
+          label = `init session=${sid}`;
+        } else if (event.type === "assistant") {
+          const tool = firstToolUseName(event);
+          label = tool === null ? "assistant" : `tool_use ${tool}`;
+        } else if (event.type === "result") {
+          const denials = Array.isArray(event.permission_denials) ? event.permission_denials : [];
+          if (denials.length > 0 && denialTool === null) {
+            denialTool = toolNameFrom(denials[0]) ?? "unknown";
+          }
+          label = "result";
+        }
+      } else if (event.type === "thread.started") {
+        const tid = typeof event.thread_id === "string" ? event.thread_id : "";
+        trackSession(tid);
+        label = "thread.started";
+      } else if (event.type === "item.completed") {
+        const item = event.item;
+        const kind =
+          typeof item === "object" && item !== null && typeof (item as { type?: unknown }).type === "string"
+            ? String((item as { type: string }).type)
+            : "item";
+        label = `item ${kind}`;
+      }
+      if (denialTool === null && /permission denied/i.test(safeLine)) {
+        denialTool = "unknown";
+      }
+      return label;
+    };
+
+    const onStdoutLine = (line: string): void => {
+      const safe = redact(line);
+      appendFileSync(eventsPath, `${safe}\n`);
+      appendFileSync(stdoutLog, `${safe}\n`);
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(safe) as unknown;
+      } catch {
+        parsed = null;
+      }
+      const label =
+        typeof parsed === "object" && parsed !== null
+          ? handleEvent(parsed as Record<string, unknown>, safe)
+          : clip(safe, 160);
+      say(`[${orch}] ${clip(label, 200)}`);
+    };
+
+    let child: ChildProcess;
+    try {
+      child = io.spawn(orch, argv, { cwd: repo, env, stdio: ["pipe", "pipe", "pipe"] });
+    } catch (error) {
+      warn(`Failed to spawn ${orch}: ${message(error)}`);
+      if (gateway !== null) gateway.stop();
+      return 3;
+    }
+
+    child.on("error", (error: Error) => {
+      spawnError = error;
+    });
+    child.stdin?.on("error", () => {
+      /* the child may exit before reading the prompt */
+    });
+    const stdout = child.stdout;
+    if (stdout !== null) {
+      const reader = createInterface({ input: stdout, crlfDelay: Infinity });
+      reader.on("line", onStdoutLine);
+    }
+    if (child.stderr !== null) {
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        appendFileSync(stderrLog, redact(String(chunk)));
+      });
+    }
+    const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve) => {
+        child.on("close", (code, signal) => resolve({ code, signal }));
+      },
+    );
+
+    let killTimer: NodeJS.Timeout | null = null;
+    const killChild = (): void => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        return;
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }, deps.killGraceMs);
+      killTimer.unref();
+    };
+
+    try {
+      child.stdin?.end(
+        orch === "claude" ? "Begin. Follow the appended FORCE instructions.\n" : prompt,
+      );
+    } catch {
+      /* the child may already be gone */
+    }
+
+    const recoveryId =
+      report === null
+        ? null
+        : ((
+            reg
+              .prepare("SELECT id FROM recoveries WHERE project_id = ? ORDER BY id DESC LIMIT 1")
+              .get(id) as { id?: number } | undefined
+          )?.id ?? null);
+    try {
+      reg.insertRun({
+        id: runId,
+        projectId: id,
+        orchestrator: orch,
+        promptKind,
+        sessionId: resumeSid,
+        resumedSession: resumeSid !== null,
+        eventsPath,
+        model: MODELS[orch],
+        effort: "low",
+        pid: child.pid ?? null,
+        prevRunId: prevRun?.id ?? null,
+        recoveryId,
+        startedAt: new Date(startMs).toISOString(),
+      });
+      if (sessionId !== null && sessionId !== resumeSid) {
+        reg.updateRun(runId, { sessionId });
+      }
+      setStateVia(reg, id, "running");
+    } catch (error) {
+      warn(`Failed to record the run: ${message(error)}`);
+      killChild();
+      if (gateway !== null) gateway.stop();
+      return 1;
+    }
+
+    // ---- 18. guardian ----------------------------------------------------
+    const egressLog = join(home, "logs", "egress", `${id}.jsonl`);
+    const sinceEpochSec = Math.floor(startMs / 1000);
+    const seen = new Set<string>();
+    const highFindings: Finding[] = [];
+    const recordFinding = (finding: Finding): void => {
+      const key = `${finding.kind}\u0000${finding.detail}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      reg.addSecurityEvent({
+        severity: finding.severity,
+        kind: finding.kind,
+        detail: finding.detail,
+        sessionId: finding.sessionId ?? null,
+        projectId: id,
+        runId,
+      });
+      if (finding.severity === "high") highFindings.push(finding);
+    };
+    const sweepSymlinks = (): void => {
+      for (const link of listEscapingSymlinks(repo)) {
+        try {
+          removeSymlink(repo, link.path);
+        } catch {
+          continue;
+        }
+        recordFinding({
+          severity: "high",
+          kind: "symlink_escape",
+          detail: `${link.path} -> ${link.target}`,
+        });
+      }
+    };
+    let shimLines = 0;
+    const ingestShim = (): void => {
+      let text: string;
+      try {
+        text = readFileSync(join(runDir, "shim", "events.jsonl"), "utf8");
+      } catch {
+        return;
+      }
+      const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
+      for (let index = shimLines; index < lines.length; index += 1) {
+        let entry: Record<string, unknown>;
+        try {
+          entry = JSON.parse(lines[index]) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const kind = typeof entry.kind === "string" ? entry.kind : "shim_event";
+        const detail = `${String(entry.path ?? "?")} -> ${String(entry.target ?? "?")}`;
+        recordFinding({ severity: kind === "symlink_escape" ? "high" : "warn", kind, detail });
+      }
+      shimLines = lines.length;
+    };
+    const runAudits = (): void => {
+      for (const finding of auditWorkerSessions({ hermesHome: projectHome, sinceEpochSec })) {
+        recordFinding(finding);
+      }
+      for (const finding of auditProxyLog({
+        logFile: egressLog,
+        sinceIso: new Date(startMs).toISOString(),
+      })) {
+        recordFinding(finding);
+      }
+    };
+
+    let interrupted = false;
+    const onSigint = (): void => {
+      interrupted = true;
+      child.kill("SIGINT");
+    };
+    const onSigterm = (): void => {
+      interrupted = true;
+      child.kill("SIGTERM");
+    };
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+
+    let guardianFailed = false;
+    const failIsolation = (names: string[]): void => {
+      if (guardianFailed) return;
+      guardianFailed = true;
+      const detail = names.join(", ");
+      reg.addSecurityEvent({
+        severity: "high",
+        kind: "isolation_lost",
+        detail,
+        projectId: id,
+        runId,
+      });
+      setStateVia(reg, id, "blocked", `isolation check failed: ${detail}`);
+      if (gateway !== null) gateway.stop();
+      killChild();
+    };
+    const timer = setInterval(() => {
+      try {
+        const tick = deps.gate({ id, repo, home: projectHome, configHash, cfg, allowConnect });
+        if (!tick.ok) {
+          const names = tick.results.filter((entry) => !entry.ok).map((entry) => entry.check);
+          failIsolation(names.length > 0 ? names : ["isolation"]);
+          return;
+        }
+        sweepSymlinks();
+        ingestShim();
+        runAudits();
+      } catch (error) {
+        failIsolation([`guardian: ${clip(message(error), 120)}`]);
+      }
+    }, deps.guardianIntervalMs);
+    timer.unref();
+
+    // ---- 19./20. exit + state machine -----------------------------------
+    const exit = await exitPromise;
+    clearInterval(timer);
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+    if (killTimer !== null) clearTimeout(killTimer);
+    if (gateway !== null) gateway.stop();
+
+    try {
+      sweepSymlinks();
+      ingestShim();
+      runAudits();
+      for (const finding of auditMainHermes({
+        mainStateDb: join(homedir(), ".hermes", "state.db"),
+        repo,
+        sinceEpochSec,
+      })) {
+        recordFinding(finding);
+      }
+    } catch {
+      /* audit is best effort; the run state still has to settle */
+    }
+
+    reg.updateRun(runId, {
+      endedAt: new Date(io.now()).toISOString(),
+      exitCode: exit.code,
+    });
+
+    const progress = readFileInside(repo, "PROGRESS.md") ?? "";
+    const blockedMatch = /^\s*BLOCKED:\s*(.*)$/m.exec(progress);
+    const progressComplete = /\bCOMPLETE\b/.test(progress);
+    const currentSpec = readSpec(repo);
+    const specComplete =
+      currentSpec?.status !== null &&
+      currentSpec?.status !== undefined &&
+      currentSpec.status.toUpperCase().startsWith("COMPLETE");
+    const signalled = interrupted || exit.signal !== null;
+
+    let final: ProjectState;
+    if (guardianFailed) {
+      final = "blocked";
+      setStateVia(reg, id, "blocked", "isolation check failed");
+    } else if (blockedMatch !== null) {
+      final = "blocked";
+      setStateVia(reg, id, "blocked", blockedMatch[1].trim() || "blocked by the orchestrator");
+    } else if (signalled) {
+      final = "interrupted";
+      setStateVia(reg, id, "interrupted", "interrupted");
+    } else if (spawnError !== null || exit.code !== 0) {
+      final = "failed";
+      setStateVia(reg, id, "failed", spawnError === null ? `exit ${exit.code}` : message(spawnError));
+    } else if (denialTool !== null && !specComplete && !progressComplete) {
+      final = "blocked";
+      setStateVia(reg, id, "blocked", `permission denied: ${denialTool}`);
+    } else if (highFindings.length > 0) {
+      final = "blocked";
+      setStateVia(reg, id, "blocked", `security: ${highFindings[0].kind}`);
+    } else if (specComplete || progressComplete) {
+      setStateVia(reg, id, "verifying", "orchestrator reported COMPLETE");
+      const command = currentSpec?.testCommand ?? spec.testCommand;
+      if (command === null || command.trim() === "") {
+        reg.addVerification({
+          projectId: id,
+          runId,
+          command: "",
+          passed: true,
+          exitCode: null,
+          summary: "no test command",
+        });
+        final = "completed";
+      } else {
+        const uid = typeof process.getuid === "function" ? process.getuid() : 501;
+        const gid = typeof process.getgid === "function" ? process.getgid() : 20;
+        const verificationArgs = [
+          "run",
+          "--rm",
+          "--user",
+          `${uid}:${gid}`,
+          "--cap-drop",
+          "ALL",
+          "--security-opt",
+          "no-new-privileges",
+          "--network",
+          `force-int-${id}`,
+          "--pids-limit",
+          String(cfg.worker.pids),
+          "--cpus",
+          String(cfg.worker.cpus),
+          "--memory",
+          `${cfg.worker.memoryMb}m`,
+          "-v",
+          `${repo}:/workspace`,
+          "-w",
+          "/workspace",
+          cfg.worker.image,
+          "sh",
+          "-c",
+          command,
+        ];
+        let status: number | null;
+        try {
+          status = deps.runDocker(verificationArgs, VERIFY_TIMEOUT_MS).status;
+        } catch (error) {
+          status = -1;
+          warn(`Verification failed to run: ${message(error)}`);
+        }
+        const passed = status === 0;
+        reg.addVerification({
+          projectId: id,
+          runId,
+          command,
+          passed,
+          exitCode: status,
+          summary: passed ? "passed" : `exit ${status}`,
+        });
+        final = passed ? "completed" : "failed";
+      }
+      setStateVia(reg, id, final);
+    } else {
+      final = "interrupted";
+      setStateVia(reg, id, "interrupted", "exit 0 without COMPLETE");
+    }
+
+    reg.updateRun(runId, { endState: final });
+    say(`Final state: ${final}`);
+    return final === "completed" ? 0 : 1;
+  } finally {
+    if (locked && lockProject !== null) releaseLock(reg, lockProject, runId);
+    reg.close();
+  }
+}
