@@ -1,0 +1,20 @@
+{
+  "name": "force",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "force": "bin/force"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --no-warnings --test 'tests/**/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "22.13.0",
+    "typescript": "5.7.3"
+  }
+}

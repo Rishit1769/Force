@@ -1,0 +1,61 @@
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { COMMANDS } from "./commands.ts";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PKG_PATH = join(HERE, "..", "..", "package.json");
+
+export const HELP = `force <command>
+
+Commands:
+  init        Register this repository and record dream_build.md (approval happens here)
+  claude.md   Write the FORCE-managed section of CLAUDE.md
+  agents.md   Write the FORCE-managed section of AGENTS.md
+  claude      Run Claude Code headless as orchestrator (isolated DeepSeek workers)
+  codex       Run Codex headless as orchestrator (isolated DeepSeek workers)
+  status      Show project state
+  dashboard   Open the local dashboard (http://127.0.0.1:4777)
+
+force version   Print the version
+`;
+
+export function version(): string {
+  const pkg = JSON.parse(readFileSync(PKG_PATH, "utf8")) as { version?: string };
+  if (typeof pkg.version !== "string") throw new Error(`No version in ${PKG_PATH}`);
+  return pkg.version;
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const [first, ...rest] = argv;
+  if (first === undefined || first === "help" || first === "--help" || first === "-h") {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  if (first === "version" || first === "--version" || first === "-v") {
+    process.stdout.write(`force ${version()}\n`);
+    return 0;
+  }
+  const command = COMMANDS[first];
+  if (command === undefined) {
+    process.stderr.write(`Unknown command: ${first}. Run 'force help'.\n`);
+    return 2;
+  }
+  return command(rest);
+}
+
+function isCliEntry(): boolean {
+  const invoked = process.argv[1];
+  if (invoked === undefined) return false;
+  try {
+    const real = realpathSync(invoked);
+    if (real === realpathSync(fileURLToPath(import.meta.url))) return true;
+    return real === realpathSync(join(HERE, "..", "..", "bin", "force"));
+  } catch {
+    return false;
+  }
+}
+
+if (isCliEntry()) {
+  process.exitCode = await main(process.argv.slice(2));
+}

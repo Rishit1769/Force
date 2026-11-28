@@ -13,7 +13,7 @@ const fs = require('fs');
 const SELF = process.env.MIRROR_BASE || 'http://force-proxy:8080';
 const ALLOW_CONNECT = (process.env.ALLOW_CONNECT || '').split(',').map(s => s.trim()).filter(Boolean);
 const MAX_URL = 2048;
-const LOG = '/log/egress.jsonl';
+const LOG = `/log/${(process.env.LOG_NAME || 'egress').replace(/[^A-Za-z0-9_-]/g, '')}.jsonl`;
 const ROUTES = {
   npm: 'registry.npmjs.org',
   pypi: 'pypi.org',
