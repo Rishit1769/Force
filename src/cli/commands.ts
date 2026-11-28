@@ -1,4 +1,5 @@
 import { cmdInit } from "./init.ts";
+import { cmdAgentsMd, cmdClaudeMd } from "./manageddocs.ts";
 import { cmdStatus } from "./status.ts";
 
 export type CommandFn = (args: string[]) => Promise<number>;
@@ -12,8 +13,8 @@ function notImplemented(name: string): CommandFn {
 
 export const COMMANDS: Record<string, CommandFn> = {
   init: cmdInit,
-  "claude.md": notImplemented("claude.md"),
-  "agents.md": notImplemented("agents.md"),
+  "claude.md": cmdClaudeMd,
+  "agents.md": cmdAgentsMd,
   claude: notImplemented("claude"),
   codex: notImplemented("codex"),
   status: cmdStatus,

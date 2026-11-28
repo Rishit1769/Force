@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
@@ -11,9 +10,10 @@ import {
   type Registry,
   TransitionError,
 } from "../core/registry.ts";
-import { readFileInside, realRoot, writeFileInside } from "../core/safefs.ts";
+import { readFileInside, writeFileInside } from "../core/safefs.ts";
 import { safeScan } from "../core/scan.ts";
 import { readSpec } from "../core/spec.ts";
+import { resolveRepo } from "./common.ts";
 
 export interface CliIo {
   stdout: { write(chunk: string): unknown };
@@ -114,13 +114,6 @@ export function isProtectedPath(root: string): boolean {
   return false;
 }
 
-function gitRoot(cwd: string): string {
-  return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  }).trim();
-}
-
 const RUN_DS_TEMPLATE = (root: string): string =>
   [
     "#!/bin/bash",
@@ -168,18 +161,8 @@ function transition(reg: Registry, project: Project, to: ProjectState, reason: s
 
 export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<number> {
   void args;
-  let toplevel: string;
-  try {
-    toplevel = gitRoot(io.cwd);
-  } catch {
-    warn(io, "Not a git repository.");
-    return 2;
-  }
-
-  let root: string;
-  try {
-    root = realRoot(toplevel);
-  } catch {
+  const root = resolveRepo(io);
+  if (root === null) {
     warn(io, "Not a git repository.");
     return 2;
   }
