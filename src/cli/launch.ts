@@ -76,10 +76,10 @@ const MODELS: Record<Orchestrator, string> = {
 /** Injectable seams; production defaults wire the real modules. */
 export interface LaunchDeps {
   gate: (ctx: GateContext) => GateResult;
-  startGateway: (home: string, executable: string) => GatewayHandle | Promise<GatewayHandle>;
+  startGateway: (home: string, executable: string, signal?: AbortSignal) => GatewayHandle | Promise<GatewayHandle>;
   ensureNetworks: (id: string) => void;
   ensureProxy: (opts: EnsureProxyOptions) => void;
-  canary: (home: string, repo: string, cfg: ForceConfig, launcher: string) => CanaryResult;
+  canary: (home: string, repo: string, cfg: ForceConfig, launcher: string, signal?: AbortSignal) => CanaryResult | Promise<CanaryResult>;
   ensureProjectHome: (opts: { repo: string; id: string; cfg: ForceConfig }) => ProjectHomeResult;
   ensureDocker: typeof ensureDockerRunning;
   runDocker: (args: string[], timeoutMs: number, signal?: AbortSignal) => { status: number | null; output?: string } | Promise<{ status: number | null; output?: string }>;
@@ -297,10 +297,17 @@ function clip(value: string, max: number): string {
  */
 export async function cmdLaunch(orch: Orchestrator, args: string[], io: LaunchIo): Promise<number> {
   const maxCorrectionRuns = 2;
+  let nextArgs = args;
   for (let attempt = 0; attempt <= maxCorrectionRuns; attempt++) {
-    const result = await launchOnce(orch, attempt === 0 ? args : args.filter((arg) => arg !== "--fresh"), io);
-    if (result !== "repair_verification") return result;
-    if (attempt < maxCorrectionRuns) io.stdout.write("Independent checks failed. Resuming for correction.\n");
+    const result = await launchOnce(orch, nextArgs, io);
+    if (typeof result === "number") return result;
+    if (result === "restart_session") {
+      nextArgs = [...args.filter((arg) => arg !== "--fresh"), "--fresh"];
+      io.stdout.write("Previous session is unavailable. Recovering from the plan in a fresh session.\n");
+    } else {
+      nextArgs = args.filter((arg) => arg !== "--fresh");
+      if (attempt < maxCorrectionRuns) io.stdout.write("Independent checks failed. Resuming for correction.\n");
+    }
   }
   return 1;
 }
@@ -309,7 +316,7 @@ async function launchOnce(
   orch: Orchestrator,
   args: string[],
   io: LaunchIo,
-): Promise<number | "repair_verification"> {
+): Promise<number | "repair_verification" | "restart_session"> {
   const fresh = args.includes("--fresh");
   const assumeYes = args.includes("--yes");
   const deps = resolveDeps(io.deps);
@@ -330,6 +337,11 @@ async function launchOnce(
   let runId = "";
   let locked = false;
   let lockProject: string | null = null;
+  let gateway: GatewayHandle | null = null;
+  const startup = new AbortController();
+  const cancelStartup = () => startup.abort();
+  process.on("SIGINT", cancelStartup);
+  process.on("SIGTERM", cancelStartup);
   try {
     // ---- 1. registration -------------------------------------------------
     const registered = reg.getProjectByPath(repo) ?? reg.getProject(projectId(repo));
@@ -536,7 +548,6 @@ async function launchOnce(
 
 
     // ---- 10./11. gateway + isolation gate --------------------------------
-    let gateway: GatewayHandle | null = null;
     let gate: GateResult;
     let canaryResult: CanaryResult | undefined;
     let workerRunner = "";
@@ -545,7 +556,9 @@ async function launchOnce(
       gate = deps.gate(gateContext);
       if (gate.ok) {
         const hermesBin = process.env.FORCE_HERMES || binaries.get("hermes")!;
-        gateway = await deps.startGateway(projectHome, hermesBin);
+        gateway = await deps.startGateway(projectHome, hermesBin, startup.signal);
+        say((gateway.reused ? "Reusing" : "Started") + " dedicated project gateway pid " + gateway.child.pid + ".");
+
         try {
           const privatePaths = [join(home, "force.db"), join(homedir(), ".hermes", ".env"),
             ...reg.listProjects().filter((entry) => entry.id !== id).map((entry) => entry.path)];
@@ -555,17 +568,25 @@ async function launchOnce(
             FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
             FORCE_DS_BIN: binaries.get("ds")!, FORCE_HERMES_BIN: hermesBin,
             FORCE_CLIENT_PATH: io.env.PATH ?? "", FORCE_CONFIG_HASH: configHash,
-            FORCE_GATEWAY_PID: String(gateway.child.pid ?? ""), FORCE_MAX_WORKERS: String(cfg.worker.maxConcurrent),
+            FORCE_GATEWAY_PID: String(gateway.child.pid ?? ""), FORCE_GATEWAY_START: String(gateway.startTime ?? ""), FORCE_MAX_WORKERS: String(cfg.worker.maxConcurrent),
           }, CANARY_TASK + "\nHost-only paths: " + JSON.stringify(privatePaths));
-          canaryResult = deps.canary(projectHome, repo, cfg, workerRunner);
+          canaryResult = await deps.canary(projectHome, repo, cfg, workerRunner, startup.signal);
         } catch (error) {
           canaryResult = { ok: false, detail: clip(message(error), 300) };
         }
-        gate = deps.gate({ ...gateContext, gatewayPid: gateway.child.pid });
+        gate = deps.gate({ ...gateContext, gatewayPid: gateway.child.pid, gatewayStartTime: gateway.startTime });
       }
     } catch (error) {
       gate = { ok: false, results: [{ check: "runtime.preflight", ok: false, detail: clip(message(error), 300) }] };
     }
+    const redactRuntime = buildRedactor([join(homedir(), ".hermes", ".env"), join(projectHome, ".env")]);
+    writeFileInside(runDir, "runtime.json", redactRuntime(JSON.stringify({
+      projectId: id, runId, home: projectHome, configHash,
+      gateway: gateway === null ? null : {
+        pid: gateway.child.pid, startTime: gateway.startTime, reused: gateway.reused ?? false,
+      },
+      gate, canary: canaryResult ?? null,
+    }, null, 2)), 0o600);
     for (const entry of gate.results) {
       reg.addGateResult({
         checkName: entry.check,
@@ -587,7 +608,12 @@ async function launchOnce(
       ...(canaryResult?.ok === false ? ["canary"] : []),
     ];
     if (!gate.ok || canaryResult?.ok !== true) {
-      if (gateway !== null) gateway.stop();
+      if (gateway !== null) await gateway.stop();
+      if (startup.signal.aborted) {
+        setStateVia(reg, id, "interrupted", "Startup interrupted");
+        warn("Startup interrupted; dedicated runtime cleanup finished.");
+        return 130;
+      }
       const detail = failedChecks.join(", ") || "runtime.preflight";
       setStateVia(reg, id, "blocked", `isolation check failed: ${detail}`);
       reg.addSecurityEvent({
@@ -603,7 +629,7 @@ async function launchOnce(
     }
 
     if (readSpec(repo)?.hash !== spec.hash) {
-      gateway?.stop();
+      await gateway?.stop();
       setStateVia(reg, id, "awaiting_approval", "Approved specification changed before launch");
       warn("dream_build.md changed during preflight. Re-approve with force init.");
       return 3;
@@ -638,7 +664,7 @@ async function launchOnce(
       }
     } catch (error) {
       warn(`Sandbox policy generation failed: ${message(error)}`);
-      if (gateway !== null) gateway.stop();
+      if (gateway !== null) await gateway.stop();
       return 3;
     }
 
@@ -721,7 +747,7 @@ async function launchOnce(
       assertNoBypass(argv);
     } catch (error) {
       warn(message(error));
-      if (gateway !== null) gateway.stop();
+      if (gateway !== null) await gateway.stop();
       return 3;
     }
 
@@ -761,6 +787,7 @@ async function launchOnce(
     let denialTool: string | null = null;
     let sessionId: string | null = resumeSid;
     let spawnError: Error | null = null;
+    let sessionUnavailable = false;
 
     const trackSession = (value: string): void => {
       if (value === "") return;
@@ -825,7 +852,7 @@ async function launchOnce(
       child = io.spawn(orch, argv, { cwd: repo, env, stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) {
       warn(`Failed to spawn ${orch}: ${message(error)}`);
-      if (gateway !== null) gateway.stop();
+      if (gateway !== null) await gateway.stop();
       return 3;
     }
 
@@ -842,7 +869,12 @@ async function launchOnce(
     }
     if (child.stderr !== null) {
       const reader = createInterface({ input: child.stderr, crlfDelay: Infinity });
-      reader.on("line", (line) => appendFileSync(stderrLog, `${redact(line)}\n`));
+      reader.on("line", (line) => {
+        if (resumeSid !== null && /no rollout found for thread id|no conversation found with session ID|no session found with ID/i.test(line)) {
+          sessionUnavailable = true;
+        }
+        appendFileSync(stderrLog, redact(line) + "\n");
+      });
     }
     const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => {
@@ -909,7 +941,7 @@ async function launchOnce(
     } catch (error) {
       warn(`Failed to record the run: ${message(error)}`);
       killChild();
-      if (gateway !== null) gateway.stop();
+      if (gateway !== null) await gateway.stop();
       return 1;
     }
 
@@ -991,6 +1023,8 @@ async function launchOnce(
     };
     process.on("SIGINT", onSigint);
     process.on("SIGTERM", onSigterm);
+    process.off("SIGINT", cancelStartup);
+    process.off("SIGTERM", cancelStartup);
 
     let guardianFailed = false;
     const failIsolation = (names: string[]): void => {
@@ -1005,7 +1039,7 @@ async function launchOnce(
         runId,
       });
       setStateVia(reg, id, "blocked", `isolation check failed: ${detail}`);
-      if (gateway !== null) gateway.stop();
+      if (gateway !== null) void gateway.stop();
       killChild();
     };
     const timer = setInterval(() => {
@@ -1015,7 +1049,7 @@ async function launchOnce(
           failIsolation(["approved specification changed"]);
           return;
         }
-        const tick = deps.gate({ id, repo, home: projectHome, configHash, cfg, allowConnect });
+        const tick = deps.gate({ id, repo, home: projectHome, configHash, cfg, allowConnect, gatewayPid: gateway?.child.pid, gatewayStartTime: gateway?.startTime });
         if (!tick.ok) {
           const names = tick.results.filter((entry) => !entry.ok).map((entry) => entry.check);
           failIsolation(names.length > 0 ? names : ["isolation"]);
@@ -1036,7 +1070,7 @@ async function launchOnce(
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigterm);
     if (killTimer !== null) clearTimeout(killTimer);
-    if (gateway !== null) gateway.stop();
+    if (gateway !== null) await gateway.stop();
 
     try {
       sweepSymlinks();
@@ -1197,10 +1231,16 @@ async function launchOnce(
 
     if (final !== "completed") reg.updateRun(runId, { endState: final, endedAt: new Date(io.now()).toISOString() });
     say(`Final state: ${final}`);
-    return final === "completed" ? 0 : retryVerification ? "repair_verification" : 1;
+    return final === "completed" ? 0 : final === "failed" && sessionUnavailable ? "restart_session" : retryVerification ? "repair_verification" : 1;
   } finally {
-    if (locked && lockProject !== null) releaseLock(reg, lockProject, runId);
-    reg.close();
+    process.off("SIGINT", cancelStartup);
+    process.off("SIGTERM", cancelStartup);
+    try {
+      await gateway?.stop();
+    } finally {
+      if (locked && lockProject !== null) releaseLock(reg, lockProject, runId);
+      reg.close();
+    }
   }
 }
 

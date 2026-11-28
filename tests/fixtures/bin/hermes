@@ -1,14 +1,33 @@
-#!/usr/bin/env bash
-# Fake hermes CLI: only `gateway run -q` is needed. Writes the socket and state
-# file the real gateway produces, then stays alive until killed.
-if [ "${1:-}" = "gateway" ] && [ "${2:-}" = "run" ]; then
-  home="${HERMES_HOME:?}"
-  mkdir -p "$home/logs" 2>/dev/null || true
-  : >"$home/gateway.sock"
-  printf '{"hermes_home":"%s","gateway_state":"running"}\n' "$home" >"$home/gateway_state.json"
-  trap 'exit 0' TERM INT
-  while :; do
-    sleep 0.2
-  done
-fi
-exit 0
+#!/usr/bin/env python3
+import json, os, signal, socket, time
+home = os.environ["HERMES_HOME"]
+time.sleep(float(os.environ.get("FAKE_GATEWAY_DELAY", "0")))
+path = home + "/gateway.sock"
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+sock = socket.socket(socket.AF_UNIX)
+os.chdir(home)
+sock.bind("gateway.sock")
+state = dict(pid=os.getpid(), start_time=int(time.time() * 100), hermes_home=home, gateway_state="running")
+def publish():
+    temporary = home + "/state.tmp"
+    with open(temporary, "w") as stream:
+        json.dump(state, stream)
+    os.replace(temporary, home + "/gateway_state.json")
+publish()
+if os.environ.get("FAKE_GATEWAY_TRANSITION") == "1":
+    time.sleep(0.1)
+    state["gateway_state"] = "starting"
+    publish()
+    time.sleep(0.3)
+    state["gateway_state"] = "running"
+    publish()
+def stop(*_):
+    sock.close()
+    os.unlink(path)
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+while True:
+    time.sleep(0.1)

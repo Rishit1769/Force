@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { gatewayState } from "./gateway.ts";
+import { pidAlive } from "../lock.ts";
 import { forceHome } from "../paths.ts";
 import { ConfigError, type ForceConfig } from "./config.ts";
 
@@ -150,6 +152,19 @@ export function ensureProjectHome(opts: EnsureProjectHomeOptions): ProjectHomeRe
     current = readFileSync(configPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const existingGateway = gatewayState(home);
+  if (existingGateway !== null && pidAlive(existingGateway.pid)) {
+    let currentEnv: string;
+    try {
+      currentEnv = readFileSync(envPath, "utf8");
+    } catch {
+      throw new ConfigError("Live dedicated gateway credentials cannot be verified.");
+    }
+    if (current !== configText || currentEnv !== apiKeyLine + "\n") {
+      throw new ConfigError("Live dedicated gateway configuration differs. Refusing to rewrite an active runtime.");
+    }
+    return { home, configHash: createHash("sha256").update(configText).digest("hex") };
   }
   if (current !== configText) {
     writeFileSync(configPath, configText, { mode: 0o600, flag: "w" });

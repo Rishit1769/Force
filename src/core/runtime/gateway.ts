@@ -1,146 +1,159 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
+import { pidAlive } from "../lock.ts";
+import { readFileInside } from "../safefs.ts";
 
-export class GatewayError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "GatewayError";
-  }
+export class GatewayError extends Error {}
+
+export interface GatewayState {
+  pid: number;
+  start_time: number;
+  hermes_home: string;
+  gateway_state: string;
+  active_agents?: number;
+  active_work?: unknown;
 }
 
-function hermesBin(): string {
-  return process.env.FORCE_HERMES || "hermes";
-}
-
-function realpathOr(value: string): string {
+export function gatewayState(home: string): GatewayState | null {
   try {
-    return realpathSync(value);
-  } catch {
-    return value;
-  }
-}
-
-interface GatewayStateFile {
-  hermes_home?: unknown;
-  gateway_state?: unknown;
-}
-
-function readState(home: string): GatewayStateFile | null {
-  try {
-    const parsed = JSON.parse(readFileSync(join(home, "gateway_state.json"), "utf8")) as unknown;
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed as GatewayStateFile;
+    const text = readFileInside(home, "gateway_state.json");
+    if (text === null) return null;
+    const state = JSON.parse(text);
+    if (!Number.isSafeInteger(state.pid) || state.pid <= 1 ||
+        typeof state.start_time !== "number" || !Number.isFinite(state.start_time) || state.start_time <= 0 ||
+        typeof state.hermes_home !== "string" ||
+        realpathSync(state.hermes_home) !== realpathSync(home)) return null;
+    return state;
   } catch {
     return null;
   }
 }
 
-function stateNamesHome(state: GatewayStateFile, home: string): boolean {
-  if (typeof state.hermes_home !== "string") return false;
-  return realpathOr(state.hermes_home) === realpathOr(home);
+/** Check process birth as well as PID before borrowing retained metadata. */
+function sameProcess(state: GatewayState): boolean {
+  if (!pidAlive(state.pid)) return false;
+  try {
+    if (process.platform === "linux") {
+      const stat = readFileSync("/proc/" + state.pid + "/stat", "utf8");
+      return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) === state.start_time;
+    }
+    const start = execFileSync("ps", ["-p", String(state.pid), "-o", "lstart="], {
+      encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C" },
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const actual = Date.parse(start);
+    return Number.isFinite(actual) && Math.abs(actual - state.start_time * 10) < 2000;
+  } catch {
+    return false;
+  }
+}
+
+export function gatewayHealthy(home: string, pid: number, startTime?: number): boolean {
+  const state = gatewayState(home);
+  try {
+    return state !== null && state.pid === pid && state.gateway_state === "running" &&
+      (startTime === undefined || startTime === state.start_time) &&
+      sameProcess(state) && lstatSync(join(home, "gateway.sock")).isSocket();
+  } catch {
+    return false;
+  }
 }
 
 export interface GatewayHandle {
-  child: ChildProcess;
-  stop: () => void;
+  child: Pick<ChildProcess, "pid">;
+  startTime?: number;
+  reused?: boolean;
+  stop: () => void | Promise<void>;
 }
 
-const GATEWAY_TIMEOUT_MS = 60_000;
-const GATEWAY_POLL_MS = 100;
+// Hermes can deliberately back off for up to 300 seconds after repeated
+// starts. Keep its restart protection and allow that delay plus normal boot.
+const START_TIMEOUT_MS = 360_000;
 const STOP_GRACE_MS = 5_000;
 
-/**
- * Start `hermes gateway run -q` for a project home and wait
- * until its socket and state file are ready. Throws GatewayError on timeout.
- */
-export async function startGateway(home: string, executable = hermesBin()): Promise<GatewayHandle> {
-  const logsDir = join(home, "logs");
-  mkdirSync(logsDir, { recursive: true, mode: 0o700 });
-  const logFd = openSync(join(logsDir, "force-gateway.log"), "a", 0o600);
+/** Caller must hold the project's FORCE registry lock through stop(). */
+export async function startGateway(
+  home: string, executable = process.env.FORCE_HERMES || "hermes", signal?: AbortSignal,
+): Promise<GatewayHandle> {
+  signal?.throwIfAborted();
+  const existing = gatewayState(home);
+  if (existing !== null && sameProcess(existing)) {
+    const work = existing.active_work;
+    const busy = (existing.active_agents ?? 0) !== 0 ||
+      (work !== undefined && work !== null && (!Array.isArray(work) || work.length > 0));
+    if (!gatewayHealthy(home, existing.pid) || busy) {
+      throw new GatewayError("Existing dedicated gateway is busy or not healthy. No process was stopped.");
+    }
+    // A gateway predating this launch is borrowed. Its full runtime and tool
+    // isolation are checked by the caller's gate and live probe.
+    return { child: { pid: existing.pid }, startTime: existing.start_time, reused: true, stop: () => {} };
+  }
 
+  if (existing === null) {
+    const raw = readFileInside(home, "gateway_state.json");
+    if (raw !== null) {
+      let metadata;
+      try { metadata = JSON.parse(raw); } catch { metadata = null; }
+      if (metadata?.pid && pidAlive(Number(metadata.pid))) {
+        throw new GatewayError("Live gateway metadata cannot be bound to this project. No process was stopped.");
+      }
+    }
+  }
+
+  const logs = join(home, "logs");
+  mkdirSync(logs, { recursive: true, mode: 0o700 });
+  const fd = openSync(join(logs, "force-gateway.log"), "a", 0o600);
   const child = spawn(executable, ["gateway", "run", "-q"], {
     env: { ...process.env, HERMES_HOME: home },
-    stdio: ["ignore", logFd, logFd],
-    detached: false,
+    stdio: ["ignore", fd, fd],
   });
-  closeSync(logFd);
-
+  closeSync(fd);
   let spawnError: Error | null = null;
-  child.on("error", (error: Error) => {
-    spawnError = error;
-  });
-
-  const sock = join(home, "gateway.sock");
-  const deadline = Date.now() + GATEWAY_TIMEOUT_MS;
-  let ready = false;
-  while (Date.now() < deadline) {
-    if (spawnError !== null || child.exitCode !== null || child.signalCode !== null) break;
-    const state = readState(home);
-    if (
-      existsSync(sock) &&
-      state !== null &&
-      stateNamesHome(state, home) &&
-      state.gateway_state === "running"
-    ) {
-      ready = true;
-      break;
-    }
-    await delay(GATEWAY_POLL_MS);
-  }
-
-  if (!ready) {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      /* already gone */
-    }
-    const reason =
-      spawnError !== null
-        ? `gateway spawn failed: ${(spawnError as Error).message.slice(0, 200)}`
-        : `gateway did not become ready within ${GATEWAY_TIMEOUT_MS} ms`;
-    throw new GatewayError(reason);
-  }
-
-  const stop = (): void => {
+  child.on("error", (error) => { spawnError = error; });
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  let stopping: Promise<void> | undefined;
+  const stop = (): Promise<void> => stopping ??= (async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      return;
+    child.kill("SIGTERM");
+    const timeout = new AbortController();
+    const finished = await Promise.race([
+      closed.then(() => true),
+      delay(STOP_GRACE_MS, undefined, { signal: timeout.signal }).then(() => false, () => false),
+    ]);
+    timeout.abort();
+    if (!finished && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await closed;
     }
-    const timer = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* already gone */
-        }
+  })();
+
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  let readySince = 0;
+  let readyIdentity = "";
+  while (!signal?.aborted && Date.now() < deadline && spawnError === null &&
+      child.exitCode === null && child.signalCode === null) {
+    const state = gatewayState(home);
+    // Old state and sockets can survive a crash. Only this child can publish
+    // readiness for a newly owned gateway.
+    if (state !== null && child.pid === state.pid && gatewayHealthy(home, state.pid, state.start_time)) {
+      const identity = state.pid + ":" + state.start_time;
+      if (identity !== readyIdentity) {
+        readyIdentity = identity;
+        readySince = Date.now();
       }
-    }, STOP_GRACE_MS);
-    timer.unref();
-  };
-
-  return { child, stop };
-}
-
-function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+      if (Date.now() - readySince >= 500) {
+        return { child, startTime: state.start_time, reused: false, stop };
+      }
+    } else {
+      readySince = 0;
+      readyIdentity = "";
+    }
+    await delay(100);
   }
-}
-
-export function gatewayHealthy(home: string, pid: number): boolean {
-  const state = readState(home);
-  if (state === null) return false;
-  return (
-    stateNamesHome(state, home) &&
-    state.gateway_state === "running" &&
-    pidAlive(pid)
-  );
+  await stop();
+  throw new GatewayError(spawnError === null
+    ? "Dedicated gateway did not publish its own running identity before startup ended."
+    : "Gateway spawn failed: " + (spawnError as Error).message);
 }

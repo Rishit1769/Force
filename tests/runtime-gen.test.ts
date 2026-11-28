@@ -449,3 +449,29 @@ test("assertNoBypass rejects every forbidden token", () => {
   }
   assert.doesNotThrow(() => assertNoBypass(["claude", "-p", "hello"]));
 });
+
+test("a live gateway keeps its configuration and credentials, and mismatches fail closed", () => {
+  const root = tempDir();
+  try {
+    withForceHome(root, () => {
+      const mainEnvFile = join(root, "main.env");
+      writeFileSync(mainEnvFile, API_KEY_LINE + "\n");
+      const options = { repo: "/repos/demo", id: "live-project", cfg: defaultCfg(), mainEnvFile: mainEnvFile };
+      const prepared = ensureProjectHome(options);
+      writeFileSync(join(prepared.home, "gateway_state.json"), JSON.stringify({
+        pid: process.pid, start_time: 1, hermes_home: prepared.home, gateway_state: "running",
+      }));
+      const before = statSync(join(prepared.home, ".env")).mtimeMs;
+      assert.deepEqual(ensureProjectHome(options), prepared);
+      assert.equal(statSync(join(prepared.home, ".env")).mtimeMs, before);
+      const different = defaultCfg();
+      different.worker.memoryMb = 1024;
+      assert.throws(() => ensureProjectHome({ ...options, cfg: different }), /Refusing to rewrite/);
+      writeFileSync(mainEnvFile, "OPENCODE_GO_API_KEY=rotated-fixture-key\n");
+      assert.throws(() => ensureProjectHome(options), /Refusing to rewrite/);
+      assert.equal(readFileSync(join(prepared.home, ".env"), "utf8"), API_KEY_LINE + "\n");
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

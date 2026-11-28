@@ -9,6 +9,11 @@ const out = (value: unknown): void => {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 };
 
+if (process.env.FAKE_RESUME_MISSING === "1" && process.env.FAKE_IS_RESUME === "1") {
+  process.stderr.write("Error: thread/resume failed: no rollout found for thread id test-thread\n");
+  process.exit(1);
+}
+
 const thread = process.env.FAKE_SESSION ?? "thread-fake-0001";
 const secret = process.env.FAKE_SECRET ?? "";
 

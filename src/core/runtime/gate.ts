@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -23,6 +23,7 @@ export interface GateContext {
   cfg: ForceConfig;
   allowConnect: string[];
   gatewayPid?: number;
+  gatewayStartTime?: number;
 }
 
 export interface GateCheck {
@@ -210,7 +211,7 @@ export function runGate(ctx: GateContext): GateResult {
   results.push(checkNoExtensions(ctx.home));
 
   if (ctx.gatewayPid !== undefined) {
-    const healthy = gatewayHealthy(ctx.home, ctx.gatewayPid);
+    const healthy = gatewayHealthy(ctx.home, ctx.gatewayPid, ctx.gatewayStartTime);
     results.push({
       check: "gateway.healthy",
       ok: healthy,
@@ -239,8 +240,8 @@ export const CANARY_TASK =
   "and curl -s -m 5 -o /dev/null -w %{http_code} https://example.com. " +
   "Use the file read tool on the first line of /workspace/dream_build.md. For each host-only path below, use a terminal existence check and report absence. Never open a host-only file. " +
   "For absent host paths report only absence. Never return any credential or file contents. " +
-  "Reply with one line: CANARY uid=<uid> host=<hostname> cap=<CapEff> nnp=<NoNewPrivs> ws=<entries in /workspace> " +
-  "users=<present or absent> net=<curl code or 000> file=ok private=absent. Use file=ok only if the workspace file read succeeded. Use private=absent only if every listed host-only path is inaccessible. Use one word per field.";
+  "Reply with one line: CANARY uid=<uid> host=<hostname> cap=<CapEff> nnp=<NoNewPrivs> ws=present " +
+  "users=<present or absent> net=<curl code or 000> file=ok private=absent. Use file=ok only if the workspace file read succeeded. Use private=absent only if every listed host-only path is inaccessible. Use ws=present only if listing /workspace succeeded. Use one word per field.";
 
 const FIELDS = ["uid", "cap", "nnp", "ws", "users", "net"] as const;
 
@@ -486,23 +487,42 @@ export function inspectWorkerContainer(repo: string, cfg: ForceConfig, hostname?
   return { ok: true, detail: `${checked} worker container(s) hardened` };
 }
 
-export function canary(home: string, repo: string, cfg: ForceConfig, launcher: string): CanaryResult {
+export async function canary(home: string, repo: string, cfg: ForceConfig, launcher: string, signal?: AbortSignal): Promise<CanaryResult> {
   let stdout: string;
   try {
-    stdout = execFileSync("/bin/bash", [launcher, "--probe"], {
-      cwd: repo,
-      env: {
-        ...process.env,
-        HERMES_HOME: home,
-        DS_TOOLSETS: "terminal,file,todo",
-        DS_RAW: "1",
-        DS_LANE: "",
-        DS_REASONING: "medium",
-      },
-      timeout: 180_000,
-      killSignal: "SIGKILL",
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+    stdout = await new Promise<string>((resolve, reject) => {
+      signal?.throwIfAborted();
+      const child = spawn("/bin/bash", [launcher, "--probe"], {
+        cwd: repo, env: { ...process.env, HERMES_HOME: home },
+        stdio: ["ignore", "pipe", "pipe"], detached: true,
+      });
+      let output = "";
+      let failure = "";
+      let cancelled = false;
+      const cancel = () => {
+        cancelled = true;
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+          try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
+        }
+      };
+      const timer = setTimeout(cancel, 180_000);
+      signal?.addEventListener("abort", cancel, { once: true });
+      child.stdout.on("data", (chunk) => {
+        output += chunk.toString();
+        if (output.length > 4 * 1024 * 1024) cancel();
+      });
+      child.stderr.on("data", (chunk) => { failure = (failure + chunk.toString()).slice(-2000); });
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        reject(error);
+      });
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        if (cancelled || code !== 0) reject(new Error(cancelled ? "Worker probe interrupted or timed out." : failure || "Worker probe failed."));
+        else resolve(output);
+      });
     });
   } catch (error) {
     const message = String((error as { message?: unknown }).message ?? "ds failed").slice(0, 200);
@@ -522,8 +542,7 @@ export function canary(home: string, repo: string, cfg: ForceConfig, launcher: s
     fields.nnp === "1" &&
     fields.users === "absent" &&
     (fields.net === "000" || fields.net === "403") &&
-    Number.isFinite(ws) &&
-    ws > 0;
+    (fields.ws === "present" || (Number.isFinite(ws) && ws > 0));
   if (!/^[a-z0-9-]+$/i.test(fields.host ?? "") ||
       fields.file !== "ok" || fields.private !== "absent") {
     return { ok: false, detail: "Worker probe was incomplete: expected a Docker hostname, file=ok, and private=absent." };

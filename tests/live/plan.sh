@@ -5,7 +5,7 @@ orch="${1:-codex}"
 case "$orch" in claude|codex) ;; *) exit 2 ;; esac
 install_dir="$(cd "$(dirname "$0")/../.." && pwd -P)"
 root="$(mktemp -d /private/tmp/force-plan-e2e.XXXXXX)"
-export FORCE_HOME="$root/force"
+export FORCE_HOME="${FORCE_E2E_HOME:-$root/force}"
 force_cli="${FORCE_E2E_BIN:-$install_dir/bin/force}"
 repo="$root/project"
 mkdir -p "$repo"
@@ -114,7 +114,8 @@ fi
 "$force_cli" "$orch"
 "$force_cli" status --json
 grep -q 'FORCE-generated worker runner v2' "$legacy"
-cmp "$root/legacy-runner" "$FORCE_HOME"/backups/*/run-ds.sh.*
+project_id="$(printf %s "$repo" | shasum -a 256 | cut -c1-12)"
+cmp "$root/legacy-runner" "$FORCE_HOME"/backups/"$project_id"/run-ds.sh.*
 grep -q '^EXIT=0$' docs/review/runs/*.out
 grep -q 'session_id: local-' docs/review/runs/*.out
 test "$before" = "$(shasum -a 256 dream_build.md)"

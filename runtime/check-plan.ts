@@ -7,7 +7,7 @@ import { readFileBytesInside, realRoot } from "../src/core/safefs.ts";
 import { readSpec } from "../src/core/spec.ts";
 
 function checkRuntime(): void {
-  const { HERMES_HOME, FORCE_CONFIG_HASH, FORCE_GATEWAY_PID } = process.env;
+  const { HERMES_HOME, FORCE_CONFIG_HASH, FORCE_GATEWAY_PID, FORCE_GATEWAY_START } = process.env;
   if (!HERMES_HOME || !FORCE_CONFIG_HASH || !FORCE_GATEWAY_PID || !/^\d+$/.test(FORCE_GATEWAY_PID)) {
     throw new Error("Missing FORCE gateway binding.");
   }
@@ -20,9 +20,9 @@ function checkRuntime(): void {
   }
   const ownerText = readFileBytesInside(HERMES_HOME, "gateway_state.json", 1024 * 1024);
   const owner = ownerText === null ? null : JSON.parse(ownerText.toString("utf8"));
-  if (owner?.pid !== pid || owner?.gateway_state !== "running" ||
+  if (owner?.pid !== pid || owner?.start_time !== Number(FORCE_GATEWAY_START) || owner?.gateway_state !== "running" ||
       typeof owner.hermes_home !== "string" || realRoot(owner.hermes_home) !== realRoot(HERMES_HOME)) {
-    throw new Error("FORCE gateway owner does not match this run.");
+    throw new Error("FORCE gateway owner mismatch: expected pid " + pid + " start " + FORCE_GATEWAY_START + "; observed pid " + owner?.pid + " start " + owner?.start_time + " state " + owner?.gateway_state + ".");
   }
   const config = readFileBytesInside(HERMES_HOME, "config.yaml", 1024 * 1024);
   if (config === null || createHash("sha256").update(config).digest("hex") !== FORCE_CONFIG_HASH ||

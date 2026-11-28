@@ -183,7 +183,7 @@ async function launch(
     if (options.skipSpawn === true) throw new Error("spawn must not be called");
     return realSpawn(process.execPath, ["--no-warnings", script], {
       cwd: spawnOptions.cwd,
-      env: { ...(spawnOptions.env as NodeJS.ProcessEnv), ...options.env },
+      env: { ...(spawnOptions.env as NodeJS.ProcessEnv), ...options.env, FAKE_IS_RESUME: argv.includes("resume") ? "1" : "0" },
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcess;
   };
@@ -383,6 +383,10 @@ test("claude argv is exact and the child env is pinned", async () => {
     assert.equal(env.FORCE_MAX_WORKERS, "3");
     assert.equal(env.FORCE_WORKER_RUNNER, join(runDir, "plan-tools", "worker", "run-worker.sh"));
     assert.ok(existsSync(env.FORCE_WORKER_RUNNER!));
+    const runtime = JSON.parse(readFileSync(join(runDir, "runtime.json"), "utf8"));
+    assert.equal(runtime.projectId, ctx.id);
+    assert.equal(runtime.canary.ok, true);
+    assert.equal(runtime.home, ctx.projectHome);
     assert.equal(options.cwd, ctx.repo);
     assert.equal(existsSync(join(runDir, "claude-settings.json")), true);
     assert.equal(existsSync(join(runDir, "prompt.md")), true);
@@ -420,6 +424,30 @@ test("launch upgrades the exact old FORCE runner, backs it up, and validates the
     const backups = join(ctx.home, "backups", ctx.id);
     assert.equal(readFileSync(join(backups, readdirSync(backups)[0]), "utf8"), legacy);
     assert.ok(readFileSync(join(runDirOf(ctx), "prompt.md"), "utf8").includes(verifiedLauncher));
+  } finally {
+    ctx.restore();
+  }
+});
+
+
+test("the project lock remains held until asynchronous gateway cleanup finishes", async () => {
+  const ctx = setup();
+  let cleaned = false;
+  try {
+    const run = await launch(ctx, "codex", [], { deps: {
+      startGateway: () => ({
+        child: { pid: process.pid },
+        stop: async () => {
+          assert.ok(withRegistry((reg) => lockHolder(reg, ctx.id)));
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          assert.ok(withRegistry((reg) => lockHolder(reg, ctx.id)));
+          cleaned = true;
+        },
+      }),
+    } });
+    assert.equal(run.code, 1);
+    assert.equal(cleaned, true);
+    assert.equal(withRegistry((reg) => lockHolder(reg, ctx.id)), undefined);
   } finally {
     ctx.restore();
   }
@@ -660,6 +688,27 @@ test("resume reuses the previous session unless --fresh is given", async () => {
     const fresh = await launch(ctx, "claude", ["--fresh"]);
     assert.ok(fresh.spawned[0].args.includes("--session-id"));
     assert.ok(!fresh.spawned[0].args.includes("--resume"));
+  } finally {
+    ctx.restore();
+  }
+});
+
+
+test("a missing persisted Codex session recovers from the plan with a fresh session", async () => {
+  const ctx = setup({ state: "interrupted" });
+  try {
+    writePlan(ctx, true);
+    withRegistry((reg) => reg.insertRun({
+      id: "missing-rollout", projectId: ctx.id, orchestrator: "codex", promptKind: "start",
+      sessionId: "test-thread", specHash: ctx.specHash,
+    }));
+    const result = await launch(ctx, "codex", [], { env: { FAKE_RESUME_MISSING: "1" } });
+    assert.equal(result.code, 0);
+    assert.equal(result.spawned.length, 2);
+    assert.ok(result.spawned[0].args.includes("resume"));
+    assert.ok(!result.spawned[1].args.includes("resume"));
+    assert.match(result.stdout, /Recovering from the plan in a fresh session/);
+    assert.equal(stateOf(ctx), "completed");
   } finally {
     ctx.restore();
   }

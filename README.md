@@ -52,6 +52,7 @@ Per-project CONNECT allowlist (normally empty): `~/.force/projects/<id>/egress.a
 - `dream_build.md`: approved internal architecture
 - `docs/implementation-plan.md`: persistent plan and verification protocol
 - `docs/worker-isolation.md`: isolation research and final runtime
+- `docs/gateway-lifecycle-repair.md`: gateway ownership, recovery and live lifecycle verification
 - `docs/security-report.md`: security verification
 - `docs/e2e-report.md`: end-to-end results and the acceptance-criteria matrix
 - `PROGRESS.md`: phase log

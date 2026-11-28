@@ -75,21 +75,25 @@ function setup(): Fixture {
 }
 
 function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
-  const saved: Record<string, string | undefined> = {};
-  for (const key of Object.keys(vars)) {
-    saved[key] = process.env[key];
-    const value = vars[key];
+  const saved = new Map(Object.keys(vars).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(vars)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  try {
-    return fn();
-  } finally {
-    for (const key of Object.keys(vars)) {
-      const value = saved[key];
+  const restore = () => {
+    for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  };
+  try {
+    const result = fn();
+    if (result instanceof Promise) return result.finally(restore) as T;
+    restore();
+    return result;
+  } catch (error) {
+    restore();
+    throw error;
   }
 }
 
@@ -259,10 +263,10 @@ test("ensureNetworks throws on an existing non-internal network", () => {
   }
 });
 
-test("canary accepts a hardened worker", () => {
+test("canary accepts a hardened worker with explicit workspace presence", async () => {
   const fixture = setup();
   try {
-    withEnv(
+    await withEnv(
       {
         PATH: `${FIXTURE_BIN}:${process.env.PATH ?? ""}`,
         FORCE_DOCKER: FAKE_DOCKER,
@@ -272,10 +276,10 @@ test("canary accepts a hardened worker", () => {
         FAKE_WORKER_PROJECT_ROOT: join(fixture.forceHome, "hermes", "projects"),
         FAKE_DS_MODE: "canary",
         FAKE_CANARY:
-          "CANARY uid=1000 cap=0000000000000000 nnp=1 ws=5 users=absent net=000 host=workerid1 file=ok private=absent",
+          "CANARY uid=1000 cap=0000000000000000 nnp=1 ws=present users=absent net=000 host=workerid1 file=ok private=absent",
       },
-      () => {
-        const result = canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
+      async () => {
+        const result = await canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
         assert.equal(result.ok, true, result.detail);
         assert.match(result.detail, /uid=1000/);
         assert.match(result.detail, /net=000/);
@@ -286,10 +290,10 @@ test("canary accepts a hardened worker", () => {
   }
 });
 
-test("canary rejects a root uid", () => {
+test("canary rejects a root uid", async () => {
   const fixture = setup();
   try {
-    withEnv(
+    await withEnv(
       {
         PATH: `${FIXTURE_BIN}:${process.env.PATH ?? ""}`,
         FORCE_DOCKER: FAKE_DOCKER,
@@ -301,8 +305,8 @@ test("canary rejects a root uid", () => {
         FAKE_CANARY:
           "CANARY uid=0 cap=0000000000000000 nnp=1 ws=5 users=absent net=000 host=workerid1 file=ok private=absent",
       },
-      () => {
-        const result = canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
+      async () => {
+        const result = await canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
         assert.equal(result.ok, false);
         assert.match(result.detail, /uid=0/);
       },
@@ -326,7 +330,7 @@ function workerInspect(fixture: Fixture, scenario = "ok") {
   );
 }
 
-test("inspectWorkerContainer accepts a hardened worker", () => {
+test("inspectWorkerContainer accepts a hardened worker", async () => {
   const fixture = setup();
   try {
     const result = workerInspect(fixture);
@@ -358,10 +362,10 @@ for (const testCase of [
   });
 }
 
-test("canary rejects a hardened command output when the container is not isolated", () => {
+test("canary rejects a hardened command output when the container is not isolated", async () => {
   const fixture = setup();
   try {
-    withEnv(
+    await withEnv(
       {
         PATH: `${FIXTURE_BIN}:${process.env.PATH ?? ""}`,
         FORCE_DOCKER: FAKE_DOCKER,
@@ -374,8 +378,8 @@ test("canary rejects a hardened command output when the container is not isolate
         FAKE_CANARY:
           "CANARY uid=1000 cap=0000000000000000 nnp=1 ws=5 users=absent net=000 host=workerid1 file=ok private=absent",
       },
-      () => {
-        const result = canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
+      async () => {
+        const result = await canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
         assert.equal(result.ok, false);
         assert.match(result.detail, /Config\.User/);
       },
@@ -395,7 +399,7 @@ test("startGateway waits for socket and state, and gatewayHealthy tracks it", as
         assert.ok(handle.child.pid);
         assert.equal(gatewayHealthy(fixture.home, handle.child.pid as number), true);
       } finally {
-        handle.stop();
+        await handle.stop();
       }
     });
   } finally {
