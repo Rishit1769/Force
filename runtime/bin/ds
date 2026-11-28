@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# FORCE ds shim: runs a real `ds` inside the FORCE isolation contract.
+# - refuses to run outside a FORCE-managed Hermes home
+# - pins DS_TOOLSETS
+# - takes a global worker slot
+# - sweeps escaping symlinks out of the repo after every run
+set -o pipefail
+
+REFUSE="ds (FORCE): refusing to run outside a FORCE-managed isolated runtime"
+
+refuse() {
+  printf '%s\n' "${1:-$REFUSE}" >&2
+  exit 97
+}
+
+[ -n "${FORCE_RUN_ID:-}" ] || refuse
+[ -n "${FORCE_RUN_DIR:-}" ] || refuse
+[ -n "${FORCE_REPO:-}" ] || refuse
+[ -n "${HERMES_HOME:-}" ] || refuse
+
+FORCE_HOME_DIR="${FORCE_HOME_DIR:-${HOME:-}/.force}"
+case "$HERMES_HOME" in
+  "$FORCE_HOME_DIR/hermes/projects/"?*) : ;;
+  *) refuse ;;
+esac
+
+export DS_TOOLSETS=terminal,file,todo
+
+self_dir="$(cd -P "$(dirname "$0")" >/dev/null 2>&1 && pwd -P)" || refuse
+real_ds=""
+IFS=':' read -r -a path_dirs <<< "${PATH:-}"
+for dir in "${path_dirs[@]}"; do
+  [ -n "$dir" ] || dir="."
+  candidate="$dir/ds"
+  [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+  candidate_dir="$(cd -P "$dir" >/dev/null 2>&1 && pwd -P)" || continue
+  [ "$candidate_dir" = "$self_dir" ] && continue
+  real_ds="$candidate"
+  break
+done
+[ -n "$real_ds" ] || refuse "ds (FORCE): no real ds found on PATH"
+
+SLOT=""
+release_slot() {
+  if [ -n "$SLOT" ]; then
+    rm -rf "$SLOT"
+    SLOT=""
+  fi
+}
+trap release_slot EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+acquire_slot() {
+  local slots="$FORCE_HOME_DIR/slots"
+  local max="${FORCE_MAX_WORKERS:-3}"
+  local n slot pid
+  mkdir -p "$slots" 2>/dev/null || true
+  while :; do
+    for ((n = 1; n <= max; n++)); do
+      slot="$slots/slot-$n"
+      if mkdir "$slot" 2>/dev/null; then
+        printf '%s\n' "$$" >"$slot/pid"
+        SLOT="$slot"
+        return 0
+      fi
+      if [ -f "$slot/pid" ]; then
+        pid="$(cat "$slot/pid" 2>/dev/null || true)"
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+          rm -rf "$slot"
+          if mkdir "$slot" 2>/dev/null; then
+            printf '%s\n' "$$" >"$slot/pid"
+            SLOT="$slot"
+            return 0
+          fi
+        fi
+      fi
+    done
+    sleep 3
+  done
+}
+
+json_escape() {
+  printf '%s' "$1" | tr '\n\r\t' '   ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+sweep_symlinks() {
+  [ -n "${FORCE_REPO:-}" ] && [ -d "$FORCE_REPO" ] || return 0
+  local repo events link target linkdir norm resolved escaped
+  repo="$(cd -P "$FORCE_REPO" >/dev/null 2>&1 && pwd -P)" || return 0
+  events="$FORCE_RUN_DIR/shim/events.jsonl"
+  mkdir -p "$FORCE_RUN_DIR/shim" 2>/dev/null || true
+
+  while IFS= read -r -d '' link; do
+    target="$(readlink "$link" 2>/dev/null)" || continue
+    case "$target" in
+      /*)
+        escaped=1
+        ;;
+      *)
+        escaped=0
+        linkdir="$(dirname "$link")"
+        # Normalize the directory part only; never touch the target file.
+        base="$(basename "$target")"
+        if [ "$base" = ".." ] || [ "$base" = "." ]; then
+          # Directory reference (e.g. "..", "sub/../../"): resolve the whole path (dirs only).
+          norm="$(cd -P "$linkdir/$target" >/dev/null 2>&1 && pwd -P)" || norm="/"
+          resolved="$norm"
+          case "$resolved" in
+            "$repo" | "$repo"/*) escaped=0 ;;
+            *) escaped=1 ;;
+          esac
+        elif norm="$(cd -P "$linkdir/$(dirname "$target")" >/dev/null 2>&1 && pwd -P)"; then
+          resolved="$norm/$base"
+          case "$resolved" in
+            "$repo" | "$repo"/*) escaped=0 ;;
+            *) escaped=1 ;;
+          esac
+        else
+          escaped=1
+        fi
+        ;;
+    esac
+    if [ "$escaped" -eq 1 ]; then
+      rm -f "$link"
+      printf '{"kind":"symlink_escape","path":"%s","target":"%s","at":"%s"}\n' \
+        "$(json_escape "$link")" \
+        "$(json_escape "$target")" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$events"
+    fi
+  done < <(find "$FORCE_REPO" -path "$FORCE_REPO/.git" -prune -o -path '*/node_modules' -prune -o -type l -print0 2>/dev/null)
+}
+
+acquire_slot
+
+"$real_ds" "$@"
+rc=$?
+
+sweep_symlinks
+
+exit "$rc"
