@@ -22,6 +22,8 @@ export type RecoveryReport = {
   acVerified: string[];
   acPending: string[];
   activeWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session"; detail: string }[];
+  /** Same signals, but the project gateway (the only way a FORCE worker can run) is down: leftovers of an interrupted run. */
+  orphanedWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session"; detail: string }[];
   lastRun: {
     id: string;
     orchestrator: string;
@@ -319,6 +321,11 @@ export function reconcile(args: {
     }
   }
 
+  // FORCE workers can only execute through the project gateway that FORCE starts
+  // and stops. With that gateway down, the signals above are orphans, not live work.
+  const gatewayUp = projectGatewayRunning(args.hermesHome);
+  const orphanedWorkers = gatewayUp ? [] : activeWorkers.splice(0, activeWorkers.length);
+
   return {
     specHashOk: specHash !== null && approvedHash === specHash,
     specHash,
@@ -329,6 +336,7 @@ export function reconcile(args: {
     acVerified,
     acPending,
     activeWorkers,
+    orphanedWorkers,
     lastRun:
       lastRun === undefined
         ? null
@@ -380,6 +388,10 @@ export function renderRecovery(r: RecoveryReport): string {
     `- acceptance criteria: ${r.acVerified.length}/${totalAc} verified by PROGRESS.md evidence` +
       (r.acPending.length > 0 ? `; pending ${listPreview(r.acPending, 20)}` : ""),
   );
+  if (r.orphanedWorkers.length > 0) {
+    lines.push(`- interrupted worker leftovers (gateway was down; not running): ${r.orphanedWorkers.length} — re-check their files before reuse`);
+    for (const worker of r.orphanedWorkers.slice(0, 8)) lines.push(`  - ${worker.kind}: ${clip(worker.detail, 160)}`);
+  }
   if (r.activeWorkers.length > 0) {
     lines.push(`- active workers: ${r.activeWorkers.length} (must be stopped before launch)`);
     for (const worker of r.activeWorkers.slice(0, 8)) lines.push(`  - ${worker.kind}: ${clip(worker.detail, 160)}`);
@@ -396,4 +408,20 @@ export function renderRecovery(r: RecoveryReport): string {
   if (text.length <= REPORT_MAX) return text;
   const marker = "\n…(truncated)";
   return text.slice(0, REPORT_MAX - marker.length) + marker;
+}
+
+/** True when <home>/gateway_state.json says running and its pid is alive. */
+export function projectGatewayRunning(home: string): boolean {
+  try {
+    const st = JSON.parse(readFileSync(join(home, "gateway_state.json"), "utf8")) as { pid?: number; gateway_state?: string };
+    if (st.gateway_state !== "running" || typeof st.pid !== "number") return false;
+    try {
+      process.kill(st.pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+  } catch {
+    return false;
+  }
 }

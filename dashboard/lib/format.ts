@@ -7,14 +7,20 @@ export function iso(value: string | null | undefined): string {
   return value;
 }
 
-/** `2026-11-28T10:14:03.917Z` -> `10:14:03` (local). */
+/** `2026-11-28T10:14:03.917Z` -> `10:14:03` (local), with `MM-DD` when not today. */
 export function clock(value: string | null | undefined): string {
   if (value === null || value === undefined || value === "") return "—";
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return String(value).slice(0, 24);
   const d = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const today = new Date();
+  const sameDay =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate();
+  return sameDay ? time : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
 }
 
 /** Short local date + time, e.g. `11-28 10:14`. */

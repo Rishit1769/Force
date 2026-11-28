@@ -1,0 +1,47 @@
+# FORCE
+
+FORCE is a global CLI plus a local, read-only dashboard. It sits on top of the validated
+`dream_build.md → orchestrator → ds → DeepSeek worker` workflow (`~/ds-lab/WORKFLOW.md`).
+Claude Code (Opus 5.5, low effort) or Codex (GPT-6.2 Sol, low effort) runs headless as the orchestrator.
+Implementation is delegated to DeepSeek V4.1 Flash (medium reasoning, via Hermes and OpenCode Go) workers, which run in a **dedicated, Docker-isolated Hermes runtime**.
+
+## Install
+Requirements: macOS, Node ≥ 22.18 (host: 24.x), pnpm, git, Docker Desktop, plus `claude`, `codex`, `hermes` and `ds` on PATH.
+```bash
+cd ~/force && pnpm install && pnpm -C dashboard install && pnpm -C dashboard build
+docker build -t force-worker:1 runtime/image
+ln -sf ~/force/bin/force ~/.local/bin/force
+```
+The CLI has zero runtime dependencies (Node runs the TypeScript directly). State lives in `~/.force/` (`FORCE_HOME` overrides it).
+
+## Commands (exactly seven, plus help/version)
+| Command | What it does |
+|---|---|
+| `force init` | Registers the git repo containing the cwd (works from nested dirs). Safely scans it (secrets, ignored and dependency dirs excluded; symlinks never followed). Reads `dream_build.md` in full and records its sha256. Scaffolds `docs/review/{briefs,runs}/run-ds.sh` and `PROGRESS.md` without overwriting anything. Idempotent. **Spec approval happens here**: set `**Status:** APPROVED (by …)` in the spec, run `force init` in a real terminal, and type `APPROVE`. A missing TTY, or `FORCE_RUN_ID` set (any FORCE-launched orchestrator or worker), refuses approval. Editing the spec invalidates the approval. |
+| `force claude.md` / `force agents.md` | Writes the FORCE-managed section of CLAUDE.md / AGENTS.md, generated from the repo and its spec (project, architecture, security, conventions, testing, delegation, phases, ACs, recovery). Content outside the markers is preserved byte-for-byte, and a backup is written to `~/.force/backups/`. |
+| `force claude` / `force codex` | Preflight (approval and hash, lock, binaries, quota), reconciliation, isolated runtime, **fail-closed isolation gate + live canary**, then the headless orchestrator with the injected prompt. A guardian re-checks isolation every 10 s, and the state machine handles completed/failed/blocked/interrupted. Final verification runs inside a worker container. |
+| `force status` | Project state in the repo, or every project elsewhere (`--json`). |
+| `force dashboard` | Serves http://127.0.0.1:4777 (loopback only) and opens your browser. It reuses a healthy running instance and refuses a port held by another process. |
+
+## Typical flow
+```bash
+cd my-repo            # contains dream_build.md (template: ~/ds-lab/templates/dream_build.md)
+force init            # set Status: APPROVED, run again in a terminal, type APPROVE
+force claude.md       # or: force agents.md
+force claude          # or: force codex   (runs to verified completion or a recorded blocker)
+force dashboard
+```
+
+## Configuration
+`~/.force/config.json` (optional): `{"worker":{"cpus":2,"memoryMb":2048,"pids":512,"maxConcurrent":3},"orchestrator":{"allowDomains":[]}}`.
+Per-project CONNECT allowlist (normally empty): `~/.force/projects/<id>/egress.allow`. It is edited by you, never by an orchestrator or worker.
+
+## Documentation
+- `dream_build.md`: internal spec (final architecture)
+- `docs/worker-isolation.md`: isolation research and final runtime
+- `docs/security-report.md`: security verification
+- `docs/e2e-report.md`: end-to-end results and the acceptance-criteria matrix
+- `PROGRESS.md`: phase log
+
+## Known limitations
+See `docs/security-report.md` §Limitations.

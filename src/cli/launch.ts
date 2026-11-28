@@ -456,7 +456,11 @@ export async function cmdLaunch(
       });
       installShim(installDir, home);
     } catch (error) {
-      warn(`Runtime setup failed: ${message(error)}`);
+      const detail = clip(message(error), 300);
+      // Fail closed and record the blocker: no worker runtime, no orchestrator.
+      setStateVia(reg, id, "blocked", `isolation runtime unavailable: ${detail}`);
+      reg.addSecurityEvent({ severity: "high", kind: "isolation_runtime_unavailable", detail, projectId: id, runId });
+      warn(`Runtime setup failed: ${detail}`);
       return 3;
     }
 

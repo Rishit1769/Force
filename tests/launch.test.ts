@@ -128,6 +128,7 @@ function emptyReport(over: Partial<RecoveryReport> = {}): RecoveryReport {
     acVerified: [],
     acPending: [],
     activeWorkers: [],
+    orphanedWorkers: [],
     lastRun: null,
     ...over,
   };

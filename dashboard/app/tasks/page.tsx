@@ -29,7 +29,7 @@ export default function TasksPage(): React.ReactElement {
     <>
       <PageHeader
         title="Tasks"
-        subtitle="docs/review/briefs/*.md ↔ docs/review/runs/*.out · GET /api/tasks"
+        subtitle="docs/review/briefs/*.md ↔ docs/review/runs/*.{out,log,txt} · GET /api/tasks"
         actions={
           <SourceMeta
             at={src !== null && src.available ? src.at : null}

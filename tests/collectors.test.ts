@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -120,6 +121,74 @@ test("workerSessions reads real rows and reports missing sources", (t) => {
   assert.equal(missing.available, false);
 });
 
+/** Hermes stores session times as epoch seconds (REAL), not ISO text. */
+function makeEpochSessionsDb(file: string): void {
+  const db = new DatabaseSync(file);
+  db.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      model TEXT,
+      started_at REAL,
+      ended_at REAL,
+      end_reason TEXT,
+      cwd TEXT
+    );
+    CREATE TABLE messages (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT,
+      tool_calls TEXT,
+      timestamp REAL
+    );
+  `);
+  db.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?)").run(
+    "local-b31a3cd0",
+    "deepseek-v4.1-flash",
+    1795885341.755,
+    1795885400.0,
+    "done",
+    "/repo",
+  );
+  db.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?)").run(
+    "local-52534559",
+    "deepseek-v4.1-flash",
+    1795885500.5,
+    null,
+    null,
+    "/repo",
+  );
+  db.prepare("INSERT INTO messages (session_id, tool_calls, timestamp) VALUES (?,?,?)").run(
+    "local-b31a3cd0",
+    JSON.stringify([{ name: "terminal" }]),
+    1795885390.25,
+  );
+  db.close();
+}
+
+test("workerSessions normalizes epoch-second times to ISO and adds durationSec", (t) => {
+  const dir = temp("force-epoch-");
+  cleanup(t, dir);
+  makeEpochSessionsDb(join(dir, "state.db"));
+
+  const src = workerSessions(dir);
+  assert.equal(src.available, true);
+  if (!src.available) return;
+  const closed = src.data.find((session) => session.id === "local-b31a3cd0");
+  assert.equal(closed?.startedAt, new Date(1795885341.755 * 1000).toISOString());
+  assert.equal(closed?.endedAt, new Date(1795885400.0 * 1000).toISOString());
+  assert.equal(closed?.durationSec, 58.2);
+
+  const open = src.data.find((session) => session.id === "local-52534559");
+  assert.equal(open?.startedAt, new Date(1795885500.5 * 1000).toISOString());
+  assert.equal(open?.endedAt, null);
+  assert.equal(open?.durationSec, null);
+
+  const calls = sessionToolCalls(dir, "local-b31a3cd0");
+  assert.equal(calls.available, true);
+  if (calls.available) {
+    assert.equal(calls.data[0]?.at, new Date(1795885390.25 * 1000).toISOString());
+  }
+});
+
 test("sessionToolCalls returns names only, never arguments", (t) => {
   const dir = temp("force-tools-");
   cleanup(t, dir);
@@ -215,6 +284,54 @@ test("progress rows, out parsing and strict brief↔out pairing", (t) => {
   assert.equal(runOuts(empty).available, false);
   assert.equal(briefs(empty).available, false);
   assert.equal(progressRows(empty).available, false);
+});
+
+test("runOuts accepts .log/.txt worker outputs and pairs them case-insensitively", (t) => {
+  const repo = temp("force-runlog-");
+  cleanup(t, repo);
+  mkdirSync(join(repo, "docs/review/briefs"), { recursive: true });
+  mkdirSync(join(repo, "docs/review/runs"), { recursive: true });
+  writeFileSync(join(repo, "docs/review/briefs/p1.md"), "# p1\n");
+  writeFileSync(join(repo, "docs/review/briefs/p2-notes.md"), "# p2\n");
+  writeFileSync(join(repo, "docs/review/briefs/P4.md"), "# p4\n");
+  writeFileSync(
+    join(repo, "docs/review/runs/p1.log"),
+    "working\nEXIT=0\nsession_id: local-b31a3cd0\n",
+  );
+  writeFileSync(join(repo, "docs/review/runs/p2.txt"), "crashed\nEXIT=-1\n");
+  writeFileSync(join(repo, "docs/review/runs/p4.log"), "EXIT=0\n");
+  writeFileSync(join(repo, "docs/review/runs/run-ds.sh"), "#!/bin/sh\necho EXIT=0\n");
+  writeFileSync(join(repo, "docs/review/runs/notes.md"), "EXIT=0\n");
+  writeFileSync(join(repo, "docs/review/runs/real.out"), "EXIT=0\n");
+  symlinkSync(
+    join(repo, "docs/review/runs/real.out"),
+    join(repo, "docs/review/runs/link.out"),
+  );
+
+  const outs = runOuts(repo);
+  assert.equal(outs.available, true);
+  if (!outs.available) return;
+  assert.deepEqual(
+    outs.data.map((out) => out.name),
+    ["p1.log", "p2.txt", "p4.log", "real.out"],
+    "log/txt listed, run-ds.sh/.md/symlink ignored",
+  );
+  const p1 = outs.data.find((out) => out.name === "p1.log");
+  assert.equal(p1?.exit, 0);
+  assert.equal(p1?.sessionId, "local-b31a3cd0");
+  assert.equal(outs.data.find((out) => out.name === "p2.txt")?.exit, -1);
+
+  const briefSrc = briefs(repo);
+  assert.equal(briefSrc.available, true);
+  if (!briefSrc.available) return;
+  const pairs = pairTasks(briefSrc.data, outs.data);
+  assert.equal(pairs.find((pair) => pair.brief.name === "p1.md")?.out?.name, "p1.log");
+  assert.equal(
+    pairs.find((pair) => pair.brief.name === "p2-notes.md")?.out?.name,
+    "p2.txt",
+    "out basename is a dash-delimited prefix of the brief",
+  );
+  assert.equal(pairs.find((pair) => pair.brief.name === "P4.md")?.out?.name, "p4.log");
 });
 
 test("gitActivity reads log, branch and dirty files", (t) => {

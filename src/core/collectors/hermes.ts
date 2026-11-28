@@ -35,6 +35,8 @@ export interface WorkerSession {
   provider: string | null;
   startedAt: string | null;
   endedAt: string | null;
+  /** ended − started in seconds, rounded to 0.1; null while the session is open. */
+  durationSec: number | null;
   endReason: string | null;
   messageCount: number | null;
   toolCallCount: number | null;
@@ -51,6 +53,48 @@ export interface WorkerSession {
 export interface SessionToolCall {
   name: string;
   at: string | null;
+}
+
+/**
+ * Hermes stores session/message times as epoch seconds (REAL), e.g.
+ * 1795885341.755. Collectors are the single normalization point: everything
+ * they return is ISO-8601. ISO text is passed through unchanged, NULL stays
+ * NULL, and anything unparseable becomes NULL rather than leaking raw numbers
+ * into the API and dashboard.
+ */
+export function epochIso(value: unknown): string | null {
+  let ms: number;
+  if (typeof value === "number") {
+    ms = value * 1000;
+  } else if (typeof value === "bigint") {
+    ms = Number(value) * 1000;
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      ms = Number(trimmed) * 1000;
+    } else {
+      ms = Date.parse(trimmed);
+    }
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(ms)) return null;
+  const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return null;
+  try {
+    return date.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+function secondsBetween(startedAt: string | null, endedAt: string | null): number | null {
+  if (startedAt === null || endedAt === null) return null;
+  const start = Date.parse(startedAt);
+  const end = Date.parse(endedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return Math.round(((end - start) / 1000) * 10) / 10;
 }
 
 function tableColumns(db: DatabaseSync, table: string): Set<string> {
@@ -132,24 +176,29 @@ export function workerSessions(
       ${columnExpr(columns, ["title"], "title")}
     FROM sessions ORDER BY ${order} LIMIT ?`;
     const rows = db.prepare(sql).all(limit) as Record<string, unknown>[];
-    const sessions: WorkerSession[] = rows.map((row) => ({
-      id: str(row.id) ?? "",
-      model: str(row.model),
-      provider: str(row.provider),
-      startedAt: str(row.startedAt),
-      endedAt: str(row.endedAt),
-      endReason: str(row.endReason),
-      messageCount: num(row.messageCount),
-      toolCallCount: num(row.toolCallCount),
-      apiCallCount: num(row.apiCallCount),
-      inputTokens: num(row.inputTokens),
-      outputTokens: num(row.outputTokens),
-      cacheReadTokens: num(row.cacheReadTokens),
-      reasoningTokens: num(row.reasoningTokens),
-      cwd: str(row.cwd),
-      gitRepoRoot: str(row.gitRepoRoot),
-      title: str(row.title),
-    }));
+    const sessions: WorkerSession[] = rows.map((row) => {
+      const startedAt = epochIso(row.startedAt);
+      const endedAt = epochIso(row.endedAt);
+      return {
+        id: str(row.id) ?? "",
+        model: str(row.model),
+        provider: str(row.provider),
+        startedAt,
+        endedAt,
+        durationSec: secondsBetween(startedAt, endedAt),
+        endReason: str(row.endReason),
+        messageCount: num(row.messageCount),
+        toolCallCount: num(row.toolCallCount),
+        apiCallCount: num(row.apiCallCount),
+        inputTokens: num(row.inputTokens),
+        outputTokens: num(row.outputTokens),
+        cacheReadTokens: num(row.cacheReadTokens),
+        reasoningTokens: num(row.reasoningTokens),
+        cwd: str(row.cwd),
+        gitRepoRoot: str(row.gitRepoRoot),
+        title: str(row.title),
+      };
+    });
     let newest: string | null = null;
     for (const session of sessions) {
       for (const value of [session.endedAt, session.startedAt]) {
@@ -254,7 +303,7 @@ export function sessionToolCalls(
     for (const row of rows) {
       const names: string[] = [];
       collectNames(row.calls, names);
-      const at = str(row.at);
+      const at = epochIso(row.at);
       for (const name of names) calls.push({ name, at });
     }
     calls.reverse();

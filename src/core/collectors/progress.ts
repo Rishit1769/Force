@@ -29,6 +29,23 @@ export interface TaskPair {
 const OUT_TAIL_BYTES = 65_536;
 const OUT_READ_CAP = 1_048_576;
 
+/** Worker outputs in docs/review/runs/ may be named .out, .log or .txt. */
+const RUN_OUT_EXTS = [".out", ".log", ".txt"] as const;
+
+function isRunOutName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower === "run-ds.sh") return false;
+  return RUN_OUT_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function stripRunOutExt(name: string): string {
+  const lower = name.toLowerCase();
+  for (const ext of RUN_OUT_EXTS) {
+    if (lower.endsWith(ext)) return name.slice(0, -ext.length);
+  }
+  return name;
+}
+
 interface Row {
   line: string;
 }
@@ -122,11 +139,12 @@ function lastMatch(text: string, pattern: RegExp): RegExpExecArray | null {
 }
 
 /**
- * Out files from docs/review/runs/*.out: exit code, mtime, size and the last
- * `session_id: local-…` marker. Only the last 64 KB is inspected.
+ * Worker outputs from docs/review/runs/: every regular file ending in .out,
+ * .log or .txt (never symlinks, never run-ds.sh). Exit code, mtime, size and
+ * the last `session_id: local-…` marker. Only the last 64 KB is inspected.
  */
 export function runOuts(repo: string): Src<RunOut[]> {
-  const files = listDir(repo, "docs/review/runs").filter((file) => file.name.endsWith(".out"));
+  const files = listDir(repo, "docs/review/runs").filter((file) => isRunOutName(file.name));
   const outs: RunOut[] = [];
   let newest: string | null = null;
   for (const file of files) {
@@ -137,7 +155,7 @@ export function runOuts(repo: string): Src<RunOut[]> {
     } catch {
       text = "";
     }
-    const exitMatch = lastMatch(text, /EXIT=(\d+)/);
+    const exitMatch = lastMatch(text, /^EXIT=(-?\d+)\s*$/m);
     const sessionMatch = lastMatch(text, /session_id:\s*(local-[0-9a-f]+)/);
     outs.push({
       name: file.name,
@@ -182,20 +200,21 @@ function baseName(name: string, ext: string): string {
 }
 
 /**
- * Pairing rule (deliberately strict): a brief `p3a-core-files.md` pairs with
- * an out whose basename equals `p3a-core-files`, or whose basename is a proper
- * dash-delimited prefix of the brief basename (`p3a.out` ↔ `p3a-core-files.md`).
- * `p3a-other.out` never pairs with `p3a-core-files.md`; the longest prefix wins.
- * No fuzzy matching, no substring matching.
+ * Pairing rule (deliberately strict but extension-agnostic): a brief
+ * `p3a-core-files.md` pairs with any worker output (.out/.log/.txt) whose
+ * basename equals `p3a-core-files`, or whose basename is a dash-delimited
+ * prefix of the brief basename (`p3a.log` ↔ `p3a-core-files.md`). Comparison
+ * is case-insensitive. `p3a-other.log` never pairs with `p3a-core-files.md`;
+ * the longest prefix wins.
  */
 export function pairTasks(briefList: BriefFile[], outList: RunOut[]): TaskPair[] {
   const result: TaskPair[] = [];
   for (const brief of briefList) {
-    const base = baseName(brief.name, ".md");
+    const base = baseName(brief.name, ".md").toLowerCase();
     let best: RunOut | null = null;
     let bestLength = -1;
     for (const out of outList) {
-      const outBase = baseName(out.name, ".out");
+      const outBase = stripRunOutExt(out.name).toLowerCase();
       const exact = outBase === base;
       const prefix = base.startsWith(`${outBase}-`);
       if (!exact && !prefix) continue;

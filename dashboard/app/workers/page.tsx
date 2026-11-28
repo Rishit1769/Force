@@ -10,7 +10,7 @@ import { Timeline, type TimelineRow } from "@/components/timeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from "@/components/ui/table";
-import { duration, num, tokensIn, workerTokens } from "@/lib/format";
+import { duration, durationMs, num, tokensIn, workerTokens } from "@/lib/format";
 import type { ScopedWorker, SessionToolCall, Src } from "@/lib/types";
 
 export default function WorkersPage(): React.ReactElement {
@@ -125,7 +125,9 @@ export default function WorkersPage(): React.ReactElement {
                         <Time value={session.startedAt} />
                       </TD>
                       <TD className="dash-numeric whitespace-nowrap text-right">
-                        {duration(session.startedAt, session.endedAt)}
+                        {session.durationSec !== null
+                          ? durationMs(session.durationSec * 1000)
+                          : duration(session.startedAt, session.endedAt)}
                       </TD>
                       <TD className="dash-numeric text-right">{num(session.messageCount)}</TD>
                       <TD className="dash-numeric text-right">{num(session.toolCallCount)}</TD>

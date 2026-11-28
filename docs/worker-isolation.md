@@ -64,3 +64,9 @@ Supersedes D1's single shared home. Changes, each verified on this machine:
 - **ds:** one approved line change (lane context db = `${HERMES_HOME:-$HOME/.hermes}/state.db`); backup `~/.local/bin/ds.bak-force-20261128-120154`. Default env regression: lane resumed with "context 6750 tokens".
 - **Credential copy from the experiment:** removed from the Trash after a hash match; nothing else in the Trash was touched.
 - **Per-project install cost:** each project home holds a ~420 MB Hermes install cache (`installs/`).
+
+## Production hardening found during the e2e runs (2026-11-28)
+- `security.allow_lazy_installs: false` in every project home. Hermes otherwise auto-installed a default messaging plugin and rewrote config.yaml mid-run; the guardian caught this and blocked.
+- The worker image has a real user `worker` (uid 501, gid 20) with HOME `/opt/worker`. Hermes mounts root-owned tmpfs over `/home` and `/root`, and `/tmp` is noexec, so npm/pip/pnpm caches and venvs need a home on the image filesystem.
+- The orchestrator gets a per-run `GIT_CONFIG_GLOBAL` (user.name/email only), because `~/.gitconfig` stays unreadable inside the sandbox.
+- Reconciliation treats worker signals as orphans when the project gateway is down, since no FORCE worker can run without it.

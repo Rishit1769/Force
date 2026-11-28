@@ -55,6 +55,8 @@ export interface WorkerSession {
   provider: string | null;
   startedAt: string | null;
   endedAt: string | null;
+  /** ended − started in seconds, rounded to 0.1; null while the session is open. */
+  durationSec: number | null;
   endReason: string | null;
   messageCount: number | null;
   toolCallCount: number | null;
