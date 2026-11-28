@@ -47,8 +47,10 @@ export function dockerJson(args: string[], timeoutMs = 15000): unknown {
 
 export function daemonOk(): boolean {
   try {
-    runDocker(["info", "--format", "{{json .ServerVersion}}"]);
-    return true;
+    // `docker info` exits 0 with an empty ServerVersion while Docker Desktop's
+    // engine is still starting (or failed), so require a real version string.
+    const version = runDocker(["info", "--format", "{{json .ServerVersion}}"]).trim();
+    return /^"[0-9][^"]*"$/.test(version);
   } catch {
     return false;
   }
