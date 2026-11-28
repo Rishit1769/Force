@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Fake real `ds`, used both directly (canary) and behind the FORCE shim.
+mode="${FAKE_DS_MODE:-canary}"
+
+case "$mode" in
+  echo-toolsets)
+    printf '%s\n' "${DS_TOOLSETS:-}"
+    exit 0
+    ;;
+  symlink)
+    repo="${FORCE_REPO:?FORCE_REPO required}"
+    mkdir -p "$repo/sub" "$repo/.git"
+    printf 'x\n' >"$repo/sub/inside.txt"
+    printf 'ref: refs/heads/main\n' >"$repo/.git/HEAD"
+    ln -sfn /etc "$repo/escape"
+    ln -sfn ../../outside "$repo/rel_escape"
+    ln -sfn sub/inside.txt "$repo/inside"
+    ln -sfn /etc/hosts "$repo/.git/bad"
+    exit 0
+    ;;
+  *)
+    printf '%s\n' "${FAKE_CANARY:-CANARY uid=1000 cap=0000000000000000 nnp=1 ws=5 users=absent net=000}"
+    exit 0
+    ;;
+esac

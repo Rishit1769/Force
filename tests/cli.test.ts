@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,10 +23,11 @@ Commands:
 force version   Print the version
 `;
 
-function run(args: string[]) {
+function run(args: string[], cwd = ROOT, env: NodeJS.ProcessEnv = process.env) {
   return spawnSync(process.execPath, ["--no-warnings", BIN, ...args], {
-    cwd: ROOT,
+    cwd,
     encoding: "utf8",
+    env,
   });
 }
 
@@ -79,7 +82,9 @@ test("unknown command exits 2 with the documented message", () => {
   assert.equal(r.stderr, "Unknown command: bogus. Run 'force help'.\n");
 });
 
-for (const cmd of COMMANDS) {
+const NOT_IMPLEMENTED = ["claude.md", "agents.md", "claude", "codex", "dashboard"] as const;
+
+for (const cmd of NOT_IMPLEMENTED) {
   test(`force ${cmd} is not implemented yet, exit 1`, () => {
     const r = run([cmd]);
     assert.equal(r.status, 1);
@@ -87,3 +92,29 @@ for (const cmd of COMMANDS) {
     assert.equal(r.stderr, `force ${cmd}: not implemented yet\n`);
   });
 }
+
+test("force init outside a git repo exits 2", () => {
+  const plain = realpathSync(mkdtempSync(join(tmpdir(), "force-cli-")));
+  try {
+    const r = run(["init"], plain);
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr, "Not a git repository.\n");
+  } finally {
+    rmSync(plain, { recursive: true, force: true });
+  }
+});
+
+test("force status with an empty registry exits 0", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "force-cli-home-")));
+  const plain = realpathSync(mkdtempSync(join(tmpdir(), "force-cli-")));
+  try {
+    const r = run(["status"], plain, { ...process.env, FORCE_HOME: home });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, "No projects registered.\n");
+    assert.equal(r.stderr, "");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(plain, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Fake hermes CLI: only `gateway run -q` is needed. Writes the socket and state
+# file the real gateway produces, then stays alive until killed.
+if [ "${1:-}" = "gateway" ] && [ "${2:-}" = "run" ]; then
+  home="${HERMES_HOME:?}"
+  mkdir -p "$home/logs" 2>/dev/null || true
+  : >"$home/gateway.sock"
+  printf '{"hermes_home":"%s","gateway_state":"running"}\n' "$home" >"$home/gateway_state.json"
+  trap 'exit 0' TERM INT
+  while :; do
+    sleep 0.2
+  done
+fi
+exit 0

@@ -1,3 +1,6 @@
+import { cmdInit } from "./init.ts";
+import { cmdStatus } from "./status.ts";
+
 export type CommandFn = (args: string[]) => Promise<number>;
 
 function notImplemented(name: string): CommandFn {
@@ -8,11 +11,11 @@ function notImplemented(name: string): CommandFn {
 }
 
 export const COMMANDS: Record<string, CommandFn> = {
-  init: notImplemented("init"),
+  init: cmdInit,
   "claude.md": notImplemented("claude.md"),
   "agents.md": notImplemented("agents.md"),
   claude: notImplemented("claude"),
   codex: notImplemented("codex"),
-  status: notImplemented("status"),
+  status: cmdStatus,
   dashboard: notImplemented("dashboard"),
 };

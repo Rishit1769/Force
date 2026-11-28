@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Fake docker CLI for unit tests. Behaviour is selected by FAKE_DOCKER_SCENARIO.
+scenario="${FAKE_DOCKER_SCENARIO:-ok}"
+project="${FAKE_PROJECT_ID:-proj1}"
+allow="${FAKE_ALLOW_CONNECT:-}"
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  info)
+    if [ "$scenario" = "daemon-down" ]; then
+      printf 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n' >&2
+      exit 1
+    fi
+    printf '"24.0.0"\n'
+    exit 0
+    ;;
+  image)
+    if [ "$scenario" = "image-missing" ]; then
+      printf 'Error: No such image\n' >&2
+      exit 1
+    fi
+    if [ "$scenario" = "image-no-label" ]; then
+      printf '[{"Config":{"Labels":{"org.force.role":"other"}}}]\n'
+    else
+      printf '[{"Config":{"Labels":{"org.force.role":"worker"}}}]\n'
+    fi
+    exit 0
+    ;;
+  network)
+    sub="${1:-}"
+    shift || true
+    case "$sub" in
+      inspect)
+        name="${1:-}"
+        if [ "$scenario" = "network-missing" ]; then
+          printf 'Error: No such network\n' >&2
+          exit 1
+        fi
+        case "$name" in
+          force-int-*)
+            if [ "$scenario" = "network-not-internal" ]; then
+              printf '[{"Name":"%s","Internal":false}]\n' "$name"
+            else
+              printf '[{"Name":"%s","Internal":true}]\n' "$name"
+            fi
+            ;;
+          *)
+            printf '[{"Name":"%s","Internal":false}]\n' "$name"
+            ;;
+        esac
+        exit 0
+        ;;
+      create | connect) exit 0 ;;
+    esac
+    exit 0
+    ;;
+  inspect)
+    name="${1:-}"
+    if [ "$scenario" = "proxy-missing" ]; then
+      printf 'Error: No such object\n' >&2
+      exit 1
+    fi
+    running=true
+    readonly=true
+    capdrop='"ALL"'
+    allowconnect="$allow"
+    case "$scenario" in
+      proxy-stopped) running=false ;;
+      proxy-not-readonly) readonly=false ;;
+      proxy-allowlist-mismatch) allowconnect="evil.example" ;;
+      proxy-no-caps) capdrop='""' ;;
+    esac
+    printf '[{"State":{"Running":%s},"HostConfig":{"ReadonlyRootfs":%s,"CapDrop":[%s]},"Config":{"Env":["ALLOW_CONNECT=%s","LOG_NAME=%s"]},"NetworkSettings":{"Networks":{"force-ext":{},"force-int-%s":{"Aliases":["force-proxy","%s"]}}}}]\n' \
+      "$running" "$readonly" "$capdrop" "$allowconnect" "$project" "$project" "$name"
+    exit 0
+    ;;
+  run)
+    printf 'fake-container-id\n'
+    exit 0
+    ;;
+  rm)
+    exit 0
+    ;;
+  ps)
+    if [ "$scenario" = "workers-over" ]; then
+      i=1
+      while [ "$i" -le 20 ]; do
+        printf 'id%s worker-%s\n' "$i" "$i"
+        i=$((i + 1))
+      done
+    else
+      printf 'proxyid force-proxy-%s\n' "$project"
+    fi
+    exit 0
+    ;;
+esac
+
+printf 'fake docker: unsupported command: %s\n' "$cmd" >&2
+exit 2
