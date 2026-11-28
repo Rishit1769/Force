@@ -471,9 +471,16 @@ export async function cmdLaunch(
     // ---- 10./11. gateway + isolation gate --------------------------------
     let gateway: GatewayHandle | null = null;
     let gate: GateResult;
-    let canaryResult: CanaryResult;
+    let canaryResult: CanaryResult | undefined;
     try {
       gateway = deps.startGateway(projectHome);
+      // Canary first: it warms the Hermes install outside any sandbox, so the
+      // static gate below also catches any first-run mutation of the home.
+      try {
+        canaryResult = deps.canary(projectHome, repo, cfg);
+      } catch (error) {
+        canaryResult = { ok: false, detail: clip(message(error), 300) };
+      }
       gate = deps.gate({
         id,
         repo,
@@ -485,11 +492,7 @@ export async function cmdLaunch(
       });
     } catch (error) {
       gate = { ok: false, results: [{ check: "gateway.start", ok: false, detail: clip(message(error), 300) }] };
-    }
-    try {
-      canaryResult = deps.canary(projectHome, repo, cfg);
-    } catch (error) {
-      canaryResult = { ok: false, detail: clip(message(error), 300) };
+      canaryResult ??= { ok: false, detail: "not run (gateway failed)" };
     }
     for (const entry of gate.results) {
       reg.addGateResult({
@@ -595,8 +598,6 @@ export async function cmdLaunch(
     // ---- 15. argv --------------------------------------------------------
     const newSessionId = randomUUID();
     const codexTail = [
-      "-p",
-      "dslab",
       "--skip-git-repo-check",
       "--json",
       "-o",
@@ -625,7 +626,8 @@ export async function cmdLaunch(
       if (resumeSid !== null) argv.push("--resume", resumeSid);
       else argv.push("--session-id", newSessionId);
     } else if (resumeSid !== null) {
-      argv = ["exec", "resume", resumeSid, ...codexTail];
+      // exec-level options (profile, cwd) must precede the resume subcommand.
+      argv = ["exec", "-p", "dslab", "-C", repo, "resume", resumeSid, ...codexTail];
     } else {
       argv = ["exec", "-p", "dslab", "-C", repo, ...codexTail];
     }
@@ -637,8 +639,20 @@ export async function cmdLaunch(
       return 3;
     }
 
+    // BLOCKED lines that predate this run are history, not this run's outcome.
+    const blockedAtStart = new Set(
+      (readFileInside(repo, "PROGRESS.md") ?? "").split("\n").filter((l) => /^\s*BLOCKED:/.test(l)).map((l) => l.trim()),
+    );
+
+    // Minimal per-run git identity: the sandbox denies ~/.gitconfig (credential
+    // helpers, includes), so git gets only user.name/user.email from it.
+    const gitConfigFile = join(runDir, "gitconfig");
+    writeFileSync(gitConfigFile, minimalGitConfig(), { mode: 0o600 });
+
     const env: NodeJS.ProcessEnv = {
       ...io.env,
+      GIT_CONFIG_GLOBAL: gitConfigFile,
+      GIT_CONFIG_NOSYSTEM: "1",
       HERMES_HOME: projectHome,
       DS_TOOLSETS: "terminal,file,todo",
       FORCE_RUN_ID: runId,
@@ -950,7 +964,11 @@ export async function cmdLaunch(
     });
 
     const progress = readFileInside(repo, "PROGRESS.md") ?? "";
-    const blockedMatch = /^\s*BLOCKED:\s*(.*)$/m.exec(progress);
+    const newBlockedLine = progress
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => /^BLOCKED:/.test(l) && !blockedAtStart.has(l));
+    const blockedMatch = newBlockedLine === undefined ? null : /^BLOCKED:\s*(.*)$/.exec(newBlockedLine);
     const progressComplete = /\bCOMPLETE\b/.test(progress);
     const currentSpec = readSpec(repo);
     const specComplete =
@@ -1051,4 +1069,19 @@ export async function cmdLaunch(
     if (locked && lockProject !== null) releaseLock(reg, lockProject, runId);
     reg.close();
   }
+}
+
+/** `[user]` section only, values read host-side from the global git config. */
+export function minimalGitConfig(): string {
+  const get = (key: string, fallback: string): string => {
+    try {
+      const v = execFileSync("git", ["config", "--global", "--get", key], { encoding: "utf8", timeout: 5000 }).trim();
+      return /^[^\n\r\]\["\\]{1,200}$/.test(v) ? v : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const name = get("user.name", "FORCE orchestrator");
+  const email = get("user.email", "force@localhost");
+  return `[user]\n\tname = ${name}\n\temail = ${email}\n[core]\n\tfsmonitor = false\n`;
 }

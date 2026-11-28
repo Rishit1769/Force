@@ -1,0 +1,35 @@
+{
+  "name": "force-dashboard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "NEXT_TELEMETRY_DISABLED=1 next build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "0.474.0",
+    "next": "15.1.6",
+    "react": "19.0.0",
+    "react-dom": "19.0.0",
+    "tailwind-merge": "2.6.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.0.6",
+    "@types/node": "22.13.0",
+    "@types/react": "19.0.8",
+    "@types/react-dom": "19.0.3",
+    "postcss": "8.5.1",
+    "tailwindcss": "4.0.6",
+    "typescript": "5.7.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "@tailwindcss/node": "4.0.6",
+      "@tailwindcss/oxide": "4.0.6",
+      "tailwindcss": "4.0.6"
+    }
+  }
+}

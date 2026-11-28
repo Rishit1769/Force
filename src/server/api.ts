@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { homedir } from "node:os";
@@ -43,11 +44,46 @@ const SESSION_RE = /^[A-Za-z0-9_-]{1,160}$/;
 const MAX_PATH = 512;
 const ACTIVE_WINDOW_MS = 6 * 60 * 60 * 1000;
 
-const SECURITY_HEADERS: Readonly<Record<string, string>> = {
+let scriptSrc = "script-src 'self'";
+
+/**
+ * Next's static export inlines bootstrap scripts. Allow exactly those (sha256 of each
+ * inline <script> body in the exported HTML), never 'unsafe-inline'.
+ */
+export function inlineScriptHashes(staticDir: string): string[] {
+  const hashes = new Set<string>();
+  const stack = [staticDir];
+  let seen = 0;
+  while (stack.length > 0 && seen < 5000) {
+    const dir = stack.pop() as string;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      seen += 1;
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile() && entry.name.endsWith(".html")) {
+        const html = readFileSync(full, "utf8");
+        for (const m of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
+          hashes.add(`'sha256-${createHash("sha256").update(m[1], "utf8").digest("base64")}'`);
+        }
+      }
+    }
+  }
+  return [...hashes].sort();
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy":
-    "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+    "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
 };
@@ -500,6 +536,9 @@ function createContext(options: ApiOptions): ApiContext {
 
 export function createServer(options: ApiOptions): Server {
   const ctx = createContext(options);
+  scriptSrc = ["script-src 'self'", ...inlineScriptHashes(options.staticDir ?? "")].join(" ");
+  SECURITY_HEADERS["Content-Security-Policy"] =
+    `default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSrc}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
   const port = options.port;
   const streamIntervalMs = options.streamIntervalMs ?? 2000;
   const heartbeatMs = options.heartbeatMs ?? 15_000;

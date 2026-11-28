@@ -61,6 +61,8 @@ export function renderHermesConfig(opts: RenderHermesConfigOptions): string {
     `  container_memory: ${cfg.worker.memoryMb}`,
     "  container_persistent: false",
     "  lifetime_seconds: 300",
+    "security:",
+    "  allow_lazy_installs: false",
   ];
   return lines.join("\n") + "\n";
 }

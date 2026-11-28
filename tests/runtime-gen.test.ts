@@ -82,6 +82,8 @@ terminal:
   container_memory: 2048
   container_persistent: false
   lifetime_seconds: 300
+security:
+  allow_lazy_installs: false
 `;
 
 test("renderHermesConfig matches the golden output byte for byte", () => {
