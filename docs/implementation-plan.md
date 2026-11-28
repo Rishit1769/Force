@@ -2,6 +2,8 @@
 
 The launcher provides a plan directory for the approved project and full specification hash. Use your shell to write `implementation-plan.json` there using a temporary file in the same directory and rename it into place. The directory stays available across runs and orchestrators. Workers see only the project repository. Verify source references against the approved file before delegating and recheck evidence after a restart.
 
+Use state `draft` and set `reviewedThroughLine` to the last line already reviewed when saving an incomplete plan. A draft can have empty requirement, phase, condition and check arrays. It is a checkpoint for the next session. Run `"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" --draft` to check its structure. The normal validator and worker launcher require a complete `active` plan with full review and an acceptance mapping for every applicable requirement. A legacy `active` plan with partial review is read as a draft without rewriting its file.
+
 Use this JSON structure. Line ranges are inclusive and one-based. The final line count includes an empty final line when the file ends in a newline.
 
 ```json

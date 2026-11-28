@@ -13,6 +13,7 @@ import {
   TransitionError,
 } from "../core/registry.ts";
 import { readFileInside, writeFileInside } from "../core/safefs.ts";
+import { PROJECT_RUNNER, PROJECT_RUNNER_CONTENT } from "../core/runtime/workerLauncher.ts";
 import { safeScan } from "../core/scan.ts";
 import { readSpec } from "../core/spec.ts";
 import { resolveRepo } from "./common.ts";
@@ -116,16 +117,6 @@ export function isProtectedPath(root: string): boolean {
   return false;
 }
 
-const RUN_DS_TEMPLATE = (root: string): string =>
-  [
-    "#!/bin/bash",
-    "# FORCE-generated. Runs one DeepSeek worker via ds in the isolated FORCE runtime.",
-    `cd "${root}"`,
-    'ds "$(cat "$1")" > "$2" 2>&1',
-    'echo "EXIT=$?" >> "$2"',
-    "",
-  ].join("\n");
-
 interface ScaffoldResult {
   changed: boolean;
 }
@@ -140,7 +131,7 @@ function ensureFile(root: string, rel: string, data: string, mode?: number): boo
 function scaffold(root: string, name: string): ScaffoldResult {
   let changed = false;
   if (ensureFile(root, "docs/review/briefs/.gitkeep", "")) changed = true;
-  if (ensureFile(root, "docs/review/runs/run-ds.sh", RUN_DS_TEMPLATE(root), 0o755)) changed = true;
+  if (ensureFile(root, PROJECT_RUNNER, PROJECT_RUNNER_CONTENT, 0o755)) changed = true;
   const progress = [
     `# PROGRESS — ${name}`,
     "",

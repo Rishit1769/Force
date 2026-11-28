@@ -17,33 +17,28 @@ refuse() {
 [ -n "${FORCE_RUN_DIR:-}" ] || refuse
 [ -n "${FORCE_REPO:-}" ] || refuse
 [ -n "${HERMES_HOME:-}" ] || refuse
+[ -n "${FORCE_PROJECT_ID:-}" ] || refuse
 
 FORCE_HOME_DIR="${FORCE_HOME_DIR:-${HOME:-}/.force}"
-case "$HERMES_HOME" in
-  "$FORCE_HOME_DIR/hermes/projects/"?*) : ;;
-  *) refuse ;;
-esac
-
+[ "$HERMES_HOME" = "$FORCE_HOME_DIR/hermes/projects/$FORCE_PROJECT_ID" ] || refuse
 [ -n "${FORCE_NODE:-}" ] && [ -n "${FORCE_PLAN_VALIDATOR:-}" ] || refuse
-"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" || exit 97
-
+[[ "${FORCE_DS_BIN:-}" = /* && -x "$FORCE_DS_BIN" ]] || refuse
+unset HERMES_TUI_GATEWAY_URL HERMES_SAFE_MODE HERMES_IGNORE_USER_CONFIG HERMES_YOLO_MODE HERMES_IGNORE_RULES HERMES_ACCEPT_HOOKS
 export DS_TOOLSETS=terminal,file,todo
 export DS_REASONING=medium
 export XDG_STATE_HOME="$FORCE_HOME_DIR/worker-state/$FORCE_PROJECT_ID"
 
-self_dir="$(cd -P "$(dirname "$0")" >/dev/null 2>&1 && pwd -P)" || refuse
-real_ds=""
-IFS=':' read -r -a path_dirs <<< "${PATH:-}"
-for dir in "${path_dirs[@]}"; do
-  [ -n "$dir" ] || dir="."
-  candidate="$dir/ds"
-  [ -f "$candidate" ] && [ -x "$candidate" ] || continue
-  candidate_dir="$(cd -P "$dir" >/dev/null 2>&1 && pwd -P)" || continue
-  [ "$candidate_dir" = "$self_dir" ] && continue
-  real_ds="$candidate"
-  break
-done
-[ -n "$real_ds" ] || refuse "ds (FORCE): no real ds found on PATH"
+if [ "$#" = 1 ] && [ "$1" = "--probe" ]; then
+  "$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" --runtime || exit 97
+  probe="$(cat "$(dirname -- "$0")/probe.txt")" || exit 97
+  cd "$FORCE_REPO" || exit 97
+  DS_RAW=1 DS_LANE= exec "$FORCE_DS_BIN" "$probe"
+fi
+[ "$#" = 2 ] && [ "$1" = "--brief" ] || refuse
+"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" --runtime || exit 97
+"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" || exit 97
+brief="$(cat -- "$2")" || exit 97
+[ -n "$brief" ] || refuse
 
 SLOT=""
 release_slot() {
@@ -139,7 +134,8 @@ sweep_symlinks() {
 acquire_slot
 "$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" || exit 97
 
-"$real_ds" "$@"
+"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR" --runtime || exit 97
+DS_RAW=0 "$FORCE_DS_BIN" "$brief"
 rc=$?
 
 sweep_symlinks

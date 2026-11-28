@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { PROJECT_RUNNER_CONTENT } from "../src/core/runtime/workerLauncher.ts";
 import { cmdInit, type CliIo } from "../src/cli/init.ts";
 import { openRegistry } from "../src/core/registry.ts";
 import { projectId } from "../src/core/paths.ts";
@@ -114,17 +115,7 @@ test("a DRAFT spec registers awaiting_approval and records the hash", async (t) 
 
   const runDs = join(h.repo, "docs/review/runs/run-ds.sh");
   assert.equal(statSync(runDs).mode & 0o777, 0o755);
-  assert.equal(
-    readFileSync(runDs, "utf8"),
-    [
-      "#!/bin/bash",
-      "# FORCE-generated. Runs one DeepSeek worker via ds in the isolated FORCE runtime.",
-      `cd "${h.repo}"`,
-      'ds "$(cat "$1")" > "$2" 2>&1',
-      'echo "EXIT=$?" >> "$2"',
-      "",
-    ].join("\n"),
-  );
+  assert.equal(readFileSync(runDs, "utf8"), PROJECT_RUNNER_CONTENT);
   assert.equal(readFileSync(join(h.repo, "docs/review/briefs/.gitkeep"), "utf8"), "");
   assert.equal(
     readFileSync(join(h.repo, "PROGRESS.md"), "utf8"),

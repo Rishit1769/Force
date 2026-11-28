@@ -40,7 +40,7 @@ export interface ImplementationPlan {
   version: 1;
   specHash: string;
   reviewedThroughLine: number;
-  state: "active" | "ready_for_verification";
+  state: "draft" | "active" | "ready_for_verification";
   requirements: PlanRequirement[];
   exclusions: (PlanRequirement & { reason: string })[];
   phases: PlanPhase[];
@@ -128,8 +128,14 @@ export function parsePlan(raw: string, spec: Spec): ImplementationPlan {
   const doc = record(json, "Implementation plan");
   requirePlan(doc.version === 1 && doc.specHash === spec.hash && spec.statusApproved, "Plan version or approved specification hash does not match.");
   const lineCount = specLineCount(spec);
-  requirePlan(doc.reviewedThroughLine === lineCount, "Plan must record review through the last specification line.");
-  requirePlan(doc.state === "active" || doc.state === "ready_for_verification", "Invalid implementation plan state.");
+  const reviewed = doc.reviewedThroughLine;
+  requirePlan(typeof reviewed === "number" && Number.isInteger(reviewed) && reviewed >= 0 && reviewed <= lineCount,
+    "Reviewed line must be within the specification.");
+  requirePlan(doc.state === "draft" || doc.state === "active" || doc.state === "ready_for_verification", "Invalid implementation plan state.");
+  // v1 writers used active for interrupted planning. Read partial legacy plans
+  // as checkpoints; a completion request always requires the full review.
+  const planState = doc.state === "active" && reviewed < lineCount ? "draft" : doc.state;
+  requirePlan(planState === "draft" || reviewed === lineCount, "Plan must record review through the last specification line.");
 
   const parseRequirement = (entry: unknown): PlanRequirement => {
     const item = record(entry, "Source item");
@@ -153,7 +159,7 @@ export function parsePlan(raw: string, spec: Spec): ImplementationPlan {
       checkIds: strings(item.checkIds, "Condition checks") };
   });
   const knownConditions = index(conditions, "condition");
-  for (const [items, mapped] of [[spec.requirements, reviewedRequirements], [spec.acceptance, knownConditions]] as const) {
+  for (const [items, mapped] of (planState === "draft" ? [] : [[spec.requirements, reviewedRequirements], [spec.acceptance, knownConditions]] as const)) {
     for (const item of items) {
       const source = mapped.get(item.id.toUpperCase())?.source;
       requirePlan(source !== undefined && source.startLine <= item.line && source.endLine >= item.line,
@@ -197,7 +203,7 @@ export function parsePlan(raw: string, spec: Spec): ImplementationPlan {
         state: taskState, components, requirementIds, commits, evidence };
     });
     const phaseState = state(phase.state);
-    requirePlan(tasks.length > 0 && (phaseState !== "verified" || tasks.every((task) => task.state === "verified")), "A phase needs tasks and can only be verified after its tasks.");
+    requirePlan((planState === "draft" || tasks.length > 0) && (phaseState !== "verified" || (tasks.length > 0 && tasks.every((task) => task.state === "verified"))), "A phase needs tasks and can only be verified after its tasks.");
     return { id: string(phase.id, "Phase ID"), description: string(phase.description, "Phase description"),
       state: phaseState, dependsOn: strings(phase.dependsOn, "Phase dependencies"), tasks };
   });
@@ -205,7 +211,7 @@ export function parsePlan(raw: string, spec: Spec): ImplementationPlan {
   const tasks = phases.flatMap((phase) => phase.tasks);
   index(tasks, "task");
   const plannedRequirements = new Set(tasks.flatMap((task) => task.requirementIds.map((id) => id.toUpperCase())));
-  requirePlan(requirements.length > 0 && requirements.every((req) => plannedRequirements.has(req.id.toUpperCase())), "Every applicable requirement needs a task.");
+  requirePlan(planState === "draft" || (requirements.length > 0 && requirements.every((req) => plannedRequirements.has(req.id.toUpperCase()))), "Every applicable requirement needs a task.");
 
   // Process the dependency graph without recursion, including long phase chains.
   const dependents = new Map<string, PlanPhase[]>();
@@ -246,7 +252,7 @@ export function parsePlan(raw: string, spec: Spec): ImplementationPlan {
     }
   }
   return {
-    version: 1, specHash: spec.hash, reviewedThroughLine: lineCount, state: doc.state,
+    version: 1, specHash: spec.hash, reviewedThroughLine: reviewed, state: planState,
     requirements, exclusions, phases, conditions, checks, blockers, ambiguities,
   };
 }

@@ -155,6 +155,8 @@ test("actual EXTERNAL approved specification is readable without template sectio
   assert.equal(spec.hash, "7166dd3e059e538f6a0e59351564890f0d827d3500068fbce38cbe5db3431f99");
   assert.ok(spec.statusApproved);
   assert.ok(spec.text.includes("29 Release contract and verification matrix"));
-  assert.ok(spec.text.includes("29.9 Internal implementation dependency order"));
+  const dependencyOrder = spec.text.slice(spec.text.lastIndexOf("29.9 Internal implementation dependency order")).split("CHAPTER A")[0];
+  assert.deepEqual([...dependencyOrder.matchAll(/\((\d+)\)/g)].map((match) => Number(match[1])),
+    Array.from({ length: 13 }, (_, index) => index + 1));
   assert.equal(spec.phases.length, 0);
 });

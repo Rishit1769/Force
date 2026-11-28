@@ -91,7 +91,7 @@ case "$cmd" in
           wrong-network) netmode="bridge" ;;
           privileged) privileged=true ;;
         esac
-        printf '[{"Id":"workerid1","Name":"/worker-1","Config":{"User":"%s"},"HostConfig":{"CapDrop":["ALL"],"CapAdd":%s,"SecurityOpt":%s,"Privileged":%s,"PidsLimit":%s,"Memory":%s,"NanoCpus":%s,"NetworkMode":"%s"},"NetworkSettings":{"Networks":{"%s":{}}},"Mounts":[%s]}]\n' \
+        printf '[{"Id":"workerid1","Name":"/worker-1","Config":{"User":"%s","Hostname":"workerid1"},"HostConfig":{"CapDrop":["ALL"],"CapAdd":%s,"SecurityOpt":%s,"Privileged":%s,"PidsLimit":%s,"Memory":%s,"NanoCpus":%s,"NetworkMode":"%s"},"NetworkSettings":{"Networks":{"%s":{}}},"Mounts":[%s]}]\n' \
           "$user" "$caps" "$secopt" "$privileged" "$pids" "$memory" "$nanocpus" "$netmode" "$netmode" "$mounts"
         exit 0
         ;;

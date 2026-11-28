@@ -55,12 +55,12 @@ const STOP_GRACE_MS = 5_000;
  * Start `hermes gateway run -q` for a project home and wait
  * until its socket and state file are ready. Throws GatewayError on timeout.
  */
-export async function startGateway(home: string): Promise<GatewayHandle> {
+export async function startGateway(home: string, executable = hermesBin()): Promise<GatewayHandle> {
   const logsDir = join(home, "logs");
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   const logFd = openSync(join(logsDir, "force-gateway.log"), "a", 0o600);
 
-  const child = spawn(hermesBin(), ["gateway", "run", "-q"], {
+  const child = spawn(executable, ["gateway", "run", "-q"], {
     env: { ...process.env, HERMES_HOME: home },
     stdio: ["ignore", logFd, logFd],
     detached: false,

@@ -11,6 +11,8 @@ const args: PromptArgs = {
   planPath: "/tmp/force/plans/implementation-plan.json",
   planGuide: "/tmp/force/docs/implementation-plan.md",
   planValidation: "missing",
+  workerRunner: "/tmp/force/run-worker.sh",
+  workerProof: "live Docker probe passed",
 };
 
 test("start prompt requires full coverage and a validated plan before workers", () => {
@@ -20,9 +22,10 @@ test("start prompt requires full coverage and a validated plan before workers", 
   assert.ok(prompt.includes(args.planPath));
   assert.ok(prompt.includes(args.planGuide));
   assert.match(prompt, /entire approved specification/);
-  assert.match(prompt, /dependency-ordered sequence/);
+  assert.match(prompt, /implementation dependency guidance/);
   assert.match(prompt, /FORCE_PLAN_VALIDATOR/);
-  assert.match(prompt, /docs\/review\/runs\/run-ds\.sh <ABS brief> <ABS out>/);
+  assert.ok(prompt.includes(args.workerRunner));
+  assert.ok(prompt.includes(args.workerProof));
   assert.match(prompt, /BLOCKED: <reason>/);
   assert.match(prompt, /Preserve dream_build\.md exactly/);
   assert.doesNotMatch(prompt, /§\d|Status to COMPLETE|Resuming after/);

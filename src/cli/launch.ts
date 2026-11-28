@@ -12,6 +12,7 @@ import {
   copyFileSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -45,6 +46,7 @@ import {
 import { ensureDockerRunning } from "../core/runtime/dockerStart.ts";
 import {
   canary as canaryReal,
+  CANARY_TASK,
   runGate as runGateReal,
   type CanaryResult,
   type GateContext,
@@ -57,6 +59,7 @@ import {
   type ProjectHomeResult,
 } from "../core/runtime/hermesHome.ts";
 import { assertNoBypass, claudeSettings, codexArgs, findLeasePaths } from "../core/runtime/policy.ts";
+import { installWorkerLauncher, refreshProjectRunner } from "../core/runtime/workerLauncher.ts";
 import { resolveRepo } from "./common.ts";
 import { defaultIo, type CliIo } from "./init.ts";
 
@@ -73,10 +76,10 @@ const MODELS: Record<Orchestrator, string> = {
 /** Injectable seams; production defaults wire the real modules. */
 export interface LaunchDeps {
   gate: (ctx: GateContext) => GateResult;
-  startGateway: (home: string) => GatewayHandle | Promise<GatewayHandle>;
+  startGateway: (home: string, executable: string) => GatewayHandle | Promise<GatewayHandle>;
   ensureNetworks: (id: string) => void;
   ensureProxy: (opts: EnsureProxyOptions) => void;
-  canary: (home: string, repo: string, cfg: ForceConfig) => CanaryResult;
+  canary: (home: string, repo: string, cfg: ForceConfig, launcher: string) => CanaryResult;
   ensureProjectHome: (opts: { repo: string; id: string; cfg: ForceConfig }) => ProjectHomeResult;
   ensureDocker: typeof ensureDockerRunning;
   runDocker: (args: string[], timeoutMs: number, signal?: AbortSignal) => { status: number | null; output?: string } | Promise<{ status: number | null; output?: string }>;
@@ -132,11 +135,13 @@ export function defaultLaunchDeps(): LaunchDeps {
       ) as unknown,
     which: (bin) => {
       try {
-        const found = execFileSync("which", [bin], {
+        const paths = execFileSync("which", bin === "ds" ? ["-a", bin] : [bin], {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-        return found === "" ? null : found;
+        }).trim().split("\n").filter(Boolean);
+        if (bin !== "ds") return paths[0] ?? null;
+        const oldShim = join(forceHome(), "bin", "ds");
+        return paths.find((path) => path !== oldShim && realpathSync(path) !== oldShim) ?? null;
       } catch {
         return null;
       }
@@ -286,27 +291,6 @@ function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
-function installShim(installDir: string, home: string): void {
-  const source = join(installDir, "runtime", "bin", "ds");
-  const target = join(home, "bin", "ds");
-  let content: Buffer;
-  try {
-    content = readFileSync(source);
-  } catch {
-    return;
-  }
-  mkdirSync(join(home, "bin"), { recursive: true, mode: 0o700 });
-  let same = false;
-  try {
-    same = readFileSync(target).equals(content);
-  } catch {
-    same = false;
-  }
-  if (same) return;
-  writeFileSync(target, content, { mode: 0o755 });
-  chmodSync(target, 0o755);
-}
-
 /**
  * `force claude` / `force codex`: preflight, isolation gate, spawn, guardian
  * and the run state machine. Fails closed: nothing spawns before the gate.
@@ -407,11 +391,14 @@ async function launchOnce(
     }
 
     // ---- 4. binaries -----------------------------------------------------
+    const binaries = new Map<string, string>();
     for (const bin of [orch, "hermes", "ds", "docker"]) {
-      if (deps.which(bin) === null) {
-        warn(`${bin} not found on PATH.`);
+      const found = deps.which(bin);
+      if (found === null) {
+        warn(bin + " not found on PATH.");
         return 3;
       }
+      binaries.set(bin, found);
     }
 
     // ---- 5. quota (best effort) -----------------------------------------
@@ -516,7 +503,8 @@ async function launchOnce(
         proxy: `force-proxy-${id}`,
         egressAllow: allowConnect.join(","),
       });
-      installShim(installDir, home);
+      const backup = refreshProjectRunner(repo, home, id, reg);
+      if (backup !== null) say("Updated the FORCE-managed worker runner. Backup at " + backup);
     } catch (error) {
       const detail = clip(message(error), 300);
       // Fail closed and record the blocker: no worker runtime, no orchestrator.
@@ -551,13 +539,25 @@ async function launchOnce(
     let gateway: GatewayHandle | null = null;
     let gate: GateResult;
     let canaryResult: CanaryResult | undefined;
+    let workerRunner = "";
     const gateContext = { id, repo, home: projectHome, configHash, cfg, allowConnect };
     try {
       gate = deps.gate(gateContext);
       if (gate.ok) {
-        gateway = await deps.startGateway(projectHome);
+        const hermesBin = process.env.FORCE_HERMES || binaries.get("hermes")!;
+        gateway = await deps.startGateway(projectHome, hermesBin);
         try {
-          canaryResult = deps.canary(projectHome, repo, cfg);
+          const privatePaths = [join(home, "force.db"), join(homedir(), ".hermes", ".env"),
+            ...reg.listProjects().filter((entry) => entry.id !== id).map((entry) => entry.path)];
+          workerRunner = installWorkerLauncher(installDir, join(planTools, "worker"), {
+            HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir,
+            FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
+            FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
+            FORCE_DS_BIN: binaries.get("ds")!, FORCE_HERMES_BIN: hermesBin,
+            FORCE_CLIENT_PATH: io.env.PATH ?? "", FORCE_CONFIG_HASH: configHash,
+            FORCE_GATEWAY_PID: String(gateway.child.pid ?? ""), FORCE_MAX_WORKERS: String(cfg.worker.maxConcurrent),
+          }, CANARY_TASK + "\nHost-only paths: " + JSON.stringify(privatePaths));
+          canaryResult = deps.canary(projectHome, repo, cfg, workerRunner);
         } catch (error) {
           canaryResult = { ok: false, detail: clip(message(error), 300) };
         }
@@ -598,6 +598,7 @@ async function launchOnce(
         runId,
       });
       warn(`Isolation check failed: ${detail}`);
+      if (canaryResult?.ok === false) warn(canaryResult.detail);
       return 3;
     }
 
@@ -652,6 +653,8 @@ async function launchOnce(
       specHash: spec.hash,
       planPath: join(planDir, PLAN_FILE),
       planGuide: join(planTools, "docs", "implementation-plan.md"),
+      workerRunner,
+      workerProof: canaryResult.detail,
       planValidation: storedPlan.state === "invalid" ? `invalid (${storedPlan.reason})` : storedPlan.state,
       recovery: report === null ? undefined : renderRecovery(report),
       prevRun:
@@ -748,7 +751,7 @@ async function launchOnce(
       FORCE_REPO: repo,
       FORCE_HOME_DIR: home,
       FORCE_MAX_WORKERS: String(cfg.worker.maxConcurrent),
-      PATH: `${join(home, "bin")}:${io.env.PATH ?? ""}`,
+      FORCE_WORKER_RUNNER: workerRunner,
     };
 
     // ---- 16./17. spawn, record, stream ----------------------------------

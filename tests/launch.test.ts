@@ -381,11 +381,60 @@ test("claude argv is exact and the child env is pinned", async () => {
     assert.equal(env.FORCE_REPO, ctx.repo);
     assert.equal(env.FORCE_HOME_DIR, ctx.home);
     assert.equal(env.FORCE_MAX_WORKERS, "3");
-    assert.equal(env.PATH?.startsWith(`${join(ctx.home, "bin")}:`), true);
+    assert.equal(env.FORCE_WORKER_RUNNER, join(runDir, "plan-tools", "worker", "run-worker.sh"));
+    assert.ok(existsSync(env.FORCE_WORKER_RUNNER!));
     assert.equal(options.cwd, ctx.repo);
     assert.equal(existsSync(join(runDir, "claude-settings.json")), true);
     assert.equal(existsSync(join(runDir, "prompt.md")), true);
-    assert.equal(existsSync(join(ctx.home, "bin", "ds")), true);
+  } finally {
+    ctx.restore();
+  }
+});
+
+
+test("launch upgrades the exact old FORCE runner, backs it up, and validates the per-run launcher", async () => {
+  const ctx = setup();
+  try {
+    const dir = join(ctx.repo, "docs", "review", "runs");
+    mkdirSync(dir, { recursive: true });
+    const runner = join(dir, "run-ds.sh");
+    const legacy = [
+      "#!/bin/bash",
+      "# FORCE-generated. Runs one DeepSeek worker via ds in the isolated FORCE runtime.",
+      'cd "' + ctx.repo + '"',
+      'ds "$(cat "$1")" > "$2" 2>&1',
+      'echo "EXIT=$?" >> "$2"',
+      "",
+    ].join("\n");
+    writeFileSync(runner, legacy, { mode: 0o755 });
+    let verifiedLauncher = "";
+    const run = await launch(ctx, "codex", [], { deps: {
+      canary: (_home, _repo, _cfg, launcher) => {
+        verifiedLauncher = launcher;
+        assert.match(readFileSync(launcher, "utf8"), /worker\.env/);
+        return { ok: true, detail: "verified project container" };
+      },
+    } });
+    assert.equal(run.spawned[0].options.env?.FORCE_WORKER_RUNNER, verifiedLauncher);
+    assert.match(readFileSync(runner, "utf8"), /worker runner v2/);
+    const backups = join(ctx.home, "backups", ctx.id);
+    assert.equal(readFileSync(join(backups, readdirSync(backups)[0]), "utf8"), legacy);
+    assert.ok(readFileSync(join(runDirOf(ctx), "prompt.md"), "utf8").includes(verifiedLauncher));
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("a custom project runner is preserved and never selected for preflight", async () => {
+  const ctx = setup();
+  try {
+    const dir = join(ctx.repo, "docs", "review", "runs");
+    mkdirSync(dir, { recursive: true });
+    const custom = join(dir, "run-ds.sh");
+    writeFileSync(custom, "#!/bin/bash\nexit 82\n");
+    const run = await launch(ctx, "codex", []);
+    assert.equal(readFileSync(custom, "utf8"), "#!/bin/bash\nexit 82\n");
+    assert.notEqual(run.spawned[0].options.env?.FORCE_WORKER_RUNNER, custom);
   } finally {
     ctx.restore();
   }

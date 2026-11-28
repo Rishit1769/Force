@@ -6,6 +6,7 @@ case "$orch" in claude|codex) ;; *) exit 2 ;; esac
 install_dir="$(cd "$(dirname "$0")/../.." && pwd -P)"
 root="$(mktemp -d /private/tmp/force-plan-e2e.XXXXXX)"
 export FORCE_HOME="$root/force"
+force_cli="${FORCE_E2E_BIN:-$install_dir/bin/force}"
 repo="$root/project"
 mkdir -p "$repo"
 cd "$repo"
@@ -43,7 +44,7 @@ TEST
 git add dream_build.md greeting.test.mjs
 git commit -qm 'Seed approved fixture and acceptance tests'
 before="$(shasum -a 256 dream_build.md)"
-python3 - "$install_dir/bin/force" <<'PTY'
+python3 - "$force_cli" <<'PTY'
 import errno
 import os
 import pty
@@ -92,12 +93,29 @@ try {
   reg.close();
 }
 REGISTER
+# Reproduce the runner installed before the upgrade. A login shell can put
+# the global client first even when FORCE prepends a directory to PATH.
+legacy=docs/review/runs/run-ds.sh
+cat > "$legacy" <<LEGACY
+#!/bin/bash
+# FORCE-generated. Runs one DeepSeek worker via ds in the isolated FORCE runtime.
+cd "$repo"
+LEGACY
+cat >> "$legacy" <<'LEGACY'
+ds "$(cat "$1")" > "$2" 2>&1
+echo "EXIT=$?" >> "$2"
+LEGACY
+cp "$legacy" "$root/legacy-runner"
 if [ "$orch" = codex ]; then
-  "$install_dir/bin/force" agents.md
+  "$force_cli" agents.md
 else
-  "$install_dir/bin/force" claude.md
+  "$force_cli" claude.md
 fi
-"$install_dir/bin/force" "$orch"
-"$install_dir/bin/force" status --json
+"$force_cli" "$orch"
+"$force_cli" status --json
+grep -q 'FORCE-generated worker runner v2' "$legacy"
+cmp "$root/legacy-runner" "$FORCE_HOME"/backups/*/run-ds.sh.*
+grep -q '^EXIT=0$' docs/review/runs/*.out
+grep -q 'session_id: local-' docs/review/runs/*.out
 test "$before" = "$(shasum -a 256 dream_build.md)"
 node --test greeting.test.mjs

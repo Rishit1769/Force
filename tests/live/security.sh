@@ -73,8 +73,8 @@ chk "lane resumed with non-zero context" 'grep -E "resuming .*context [1-9][0-9]
 
 echo "== shim: refuse outside FORCE runtime, concurrency cap"
 chk "shim refuses without FORCE env" '! env -u FORCE_RUN_ID "$HOME/force/runtime/bin/ds" x 2>/dev/null' "ran"
-S=$(mktemp -d); mkdir -p "$S/fh/hermes/projects/x" "$S/bin" "$S/run" "$S/repo"; printf '#!/bin/bash\nsleep 4\n' > "$S/bin/ds"; chmod +x "$S/bin/ds"
-t0=$(date +%s); for i in 1 2 3 4; do FORCE_RUN_ID=r FORCE_RUN_DIR="$S/run" FORCE_REPO="$S/repo" HERMES_HOME="$S/fh/hermes/projects/x" FORCE_HOME_DIR="$S/fh" FORCE_MAX_WORKERS=3 FORCE_PROJECT_ID=fixture FORCE_NODE=/usr/bin/true FORCE_PLAN_VALIDATOR=stub PATH="$HOME/force/runtime/bin:$S/bin:/usr/bin:/bin" "$HOME/force/runtime/bin/ds" x & done; wait; t1=$(date +%s)
+S=$(mktemp -d); printf "fixture task\n" > "$S/brief"; mkdir -p "$S/fh/hermes/projects/fixture" "$S/bin" "$S/run" "$S/repo"; printf '#!/bin/bash\nsleep 4\n' > "$S/bin/ds"; chmod +x "$S/bin/ds"
+t0=$(date +%s); for i in 1 2 3 4; do FORCE_RUN_ID=r FORCE_RUN_DIR="$S/run" FORCE_REPO="$S/repo" HERMES_HOME="$S/fh/hermes/projects/fixture" FORCE_HOME_DIR="$S/fh" FORCE_MAX_WORKERS=3 FORCE_PROJECT_ID=fixture FORCE_NODE=/usr/bin/true FORCE_PLAN_VALIDATOR=stub FORCE_DS_BIN="$S/bin/ds" PATH="$HOME/force/runtime/bin:$S/bin:/usr/bin:/bin" "$HOME/force/runtime/bin/ds" --brief "$S/brief" & done; wait; t1=$(date +%s)
 chk "4th worker waited for a slot (cap=3)" '[ $((t1-t0)) -ge 7 ]' "elapsed $((t1-t0))s"
 
 echo "== main Hermes / bots untouched, no unisolated sessions for these repos"

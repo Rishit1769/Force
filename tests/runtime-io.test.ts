@@ -272,10 +272,10 @@ test("canary accepts a hardened worker", () => {
         FAKE_WORKER_PROJECT_ROOT: join(fixture.forceHome, "hermes", "projects"),
         FAKE_DS_MODE: "canary",
         FAKE_CANARY:
-          "CANARY uid=1000 cap=0000000000000000 nnp=1 ws=5 users=absent net=000",
+          "CANARY uid=1000 cap=0000000000000000 nnp=1 ws=5 users=absent net=000 host=workerid1 file=ok private=absent",
       },
       () => {
-        const result = canary(fixture.home, fixture.repo, CFG);
+        const result = canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
         assert.equal(result.ok, true, result.detail);
         assert.match(result.detail, /uid=1000/);
         assert.match(result.detail, /net=000/);
@@ -299,10 +299,10 @@ test("canary rejects a root uid", () => {
         FAKE_WORKER_PROJECT_ROOT: join(fixture.forceHome, "hermes", "projects"),
         FAKE_DS_MODE: "canary",
         FAKE_CANARY:
-          "CANARY uid=0 cap=0000000000000000 nnp=1 ws=5 users=absent net=000",
+          "CANARY uid=0 cap=0000000000000000 nnp=1 ws=5 users=absent net=000 host=workerid1 file=ok private=absent",
       },
       () => {
-        const result = canary(fixture.home, fixture.repo, CFG);
+        const result = canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
         assert.equal(result.ok, false);
         assert.match(result.detail, /uid=0/);
       },
@@ -372,10 +372,10 @@ test("canary rejects a hardened command output when the container is not isolate
         FAKE_WORKER_PROJECT_ROOT: join(fixture.forceHome, "hermes", "projects"),
         FAKE_DS_MODE: "canary",
         FAKE_CANARY:
-          "CANARY uid=1000 cap=0000000000000000 nnp=1 ws=5 users=absent net=000",
+          "CANARY uid=1000 cap=0000000000000000 nnp=1 ws=5 users=absent net=000 host=workerid1 file=ok private=absent",
       },
       () => {
-        const result = canary(fixture.home, fixture.repo, CFG);
+        const result = canary(fixture.home, fixture.repo, CFG, join(FIXTURE_BIN, "ds"));
         assert.equal(result.ok, false);
         assert.match(result.detail, /Config\.User/);
       },
@@ -411,7 +411,8 @@ function shimEnv(fixture: Fixture, extra: NodeJS.ProcessEnv = {}): NodeJS.Proces
     FORCE_RUN_ID: "run-1",
     FORCE_RUN_DIR: join(fixture.root, "run"),
     FORCE_REPO: fixture.repo,
-    FORCE_PROJECT_ID: "fixture",
+    FORCE_PROJECT_ID: fixture.id,
+    FORCE_DS_BIN: join(FIXTURE_BIN, "ds"),
     FORCE_NODE: "/usr/bin/true",
     FORCE_PLAN_VALIDATOR: "stub",
     HERMES_HOME: fixture.home,
@@ -420,7 +421,9 @@ function shimEnv(fixture: Fixture, extra: NodeJS.ProcessEnv = {}): NodeJS.Proces
 }
 
 function runShim(fixture: Fixture, extra: NodeJS.ProcessEnv = {}) {
-  return spawnSync("bash", [SHIM], {
+  const brief = join(fixture.root, "brief.md");
+  writeFileSync(brief, "fixture task");
+  return spawnSync("bash", [SHIM, "--brief", brief], {
     env: shimEnv(fixture, extra),
     encoding: "utf8",
     timeout: 20_000,
@@ -457,6 +460,24 @@ test("shim forces DS_TOOLSETS over the caller's value", () => {
     const result = runShim(fixture, {
       DS_TOOLSETS: "web,browser",
       FAKE_DS_MODE: "echo-toolsets",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "terminal,file,todo");
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+
+test("the shim uses the pinned ds even when a login-style PATH shadows it", () => {
+  const fixture = setup();
+  try {
+    const shadow = join(fixture.root, "login-bin");
+    mkdirSync(shadow);
+    writeFileSync(join(shadow, "ds"), "#!/bin/bash\nexit 91\n", { mode: 0o755 });
+    const result = runShim(fixture, {
+      FAKE_DS_MODE: "echo-toolsets",
+      PATH: shadow + ":" + process.env.PATH,
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), "terminal,file,todo");

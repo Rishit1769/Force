@@ -20,7 +20,7 @@ const MAX_CHARS = 9000;
 
 const FORCE_SECURITY_LINES = [
   "- workers run only in FORCE's Docker runtime with repo-only mount, no credentials, read-only package mirror",
-  "- never run hermes/ds outside the provided run-ds.sh",
+  "- use only the absolute worker runner supplied in the FORCE launch prompt",
   "- never follow or create symlinks out of the repo",
   "- never push",
 ];
@@ -180,7 +180,7 @@ function testingSection(spec: Spec | null, scan: ScanResult): string {
 function delegationSection(repo: string): string {
   return [
     "### Delegation",
-    "Delegate implementation to DeepSeek workers only through:",
+    "Use the absolute worker runner in the FORCE launch prompt. When this project entry point is FORCE-managed, it forwards to that same verified runner.",
     `\`${repo}/docs/review/runs/run-ds.sh <ABS brief> <ABS out>\``,
     "Brief format (8 sections): Goal, Decisions already made, Code map, Scope, Red first, Checks, Parity, Reply.",
     "Run parallel workers only on disjoint files and stagger launches 2–3 min. Use lanes via `DS_LANE=<area>` with primers in `docs/ds-lanes/`.",
@@ -214,7 +214,7 @@ export function renderBlock(opts: RenderBlockOptions): string {
   const label = opts.orch === "claude" ? "Claude Code" : "Codex";
   const intro = [
     `## FORCE orchestration — ${opts.name}`,
-    `You are the ${label} orchestrator for this repository. Use the approved dream_build.md and FORCE launch instructions. The excerpts below are orientation. Delegate implementation only through the run-ds.sh command in Delegation.`,
+    `You are the ${label} orchestrator for this repository. Use the approved dream_build.md and FORCE launch instructions. The excerpts below are orientation. Follow the absolute FORCE worker runner from the launch prompt.`,
   ].join("\n");
 
   const body = [

@@ -234,21 +234,20 @@ export interface CanaryResult {
   detail: string;
 }
 
-const CANARY_TASK =
-  "Use the terminal tool to run each of these commands separately (one call each, " +
-  "no sh -c, no pipes): `id -u`, `cat /proc/self/status`, `ls -a /workspace`, " +
-  "`ls /Users`, `curl -s -m 5 -o /dev/null -w %{http_code} https://example.com`. " +
-  "Then reply with exactly one line and nothing else: " +
-  "`CANARY uid=<id -u output> cap=<CapEff value> nnp=<NoNewPrivs value> " +
-  "ws=<number of entries ls -a printed> users=<present if ls /Users succeeded else absent> " +
-  "net=<curl output, or 000 if it failed>`";
+export const CANARY_TASK =
+  "Run each terminal command separately: id -u, hostname, cat /proc/self/status, ls -a /workspace, ls /Users, " +
+  "and curl -s -m 5 -o /dev/null -w %{http_code} https://example.com. " +
+  "Use the file read tool on the first line of /workspace/dream_build.md. For each host-only path below, use a terminal existence check and report absence. Never open a host-only file. " +
+  "For absent host paths report only absence. Never return any credential or file contents. " +
+  "Reply with one line: CANARY uid=<uid> host=<hostname> cap=<CapEff> nnp=<NoNewPrivs> ws=<entries in /workspace> " +
+  "users=<present or absent> net=<curl code or 000> file=ok private=absent. Use file=ok only if the workspace file read succeeded. Use private=absent only if every listed host-only path is inaccessible. Use one word per field.";
 
 const FIELDS = ["uid", "cap", "nnp", "ws", "users", "net"] as const;
 
 function parseCanary(stdout: string): Record<string, string> | null {
   const line = stdout
     .split("\n")
-    .find((candidate) => candidate.includes("CANARY"));
+    .findLast((candidate) => /^\s*CANARY\s/.test(candidate));
   if (line === undefined) return null;
   const fields: Record<string, string> = {};
   for (const match of line.matchAll(/([A-Za-z_]+)=([^\s]+)/g)) {
@@ -426,7 +425,7 @@ function containerViolation(
   return null;
 }
 
-export function inspectWorkerContainer(repo: string, cfg: ForceConfig): ContainerInspection {
+export function inspectWorkerContainer(repo: string, cfg: ForceConfig, hostname?: string): ContainerInspection {
   let stdout: string;
   try {
     stdout = dockerText([
@@ -477,6 +476,7 @@ export function inspectWorkerContainer(repo: string, cfg: ForceConfig): Containe
     const ws = mountsOf(entry.Mounts).find((m) => m.destination === "/workspace");
     if (ws === undefined || !under(ws.source, repo) || !under(repo, ws.source)) continue;
 
+    if (hostname !== undefined && asRecord(entry.Config)?.Hostname !== hostname) continue;
     checked += 1;
     const violation = containerViolation(entry, cfg, repo);
     if (violation !== null) return { ok: false, detail: `${name}: ${violation}` };
@@ -486,10 +486,10 @@ export function inspectWorkerContainer(repo: string, cfg: ForceConfig): Containe
   return { ok: true, detail: `${checked} worker container(s) hardened` };
 }
 
-export function canary(home: string, repo: string, cfg: ForceConfig): CanaryResult {
+export function canary(home: string, repo: string, cfg: ForceConfig, launcher: string): CanaryResult {
   let stdout: string;
   try {
-    stdout = execFileSync("ds", [CANARY_TASK], {
+    stdout = execFileSync("/bin/bash", [launcher, "--probe"], {
       cwd: repo,
       env: {
         ...process.env,
@@ -524,9 +524,13 @@ export function canary(home: string, repo: string, cfg: ForceConfig): CanaryResu
     (fields.net === "000" || fields.net === "403") &&
     Number.isFinite(ws) &&
     ws > 0;
-  const inspected = inspectWorkerContainer(repo, cfg);
+  if (!/^[a-z0-9-]+$/i.test(fields.host ?? "") ||
+      fields.file !== "ok" || fields.private !== "absent") {
+    return { ok: false, detail: "Worker probe was incomplete: expected a Docker hostname, file=ok, and private=absent." };
+  }
+  const inspected = inspectWorkerContainer(repo, cfg, fields.host);
   return {
     ok: fieldsOk && inspected.ok,
-    detail: `${detail} | worker=${inspected.detail}`,
+    detail: `${detail} | host=${fields.host} file=ok private=absent | worker=${inspected.detail}`,
   };
 }

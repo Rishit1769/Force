@@ -34,6 +34,10 @@ force claude          # or: force codex   (runs to verified completion or a reco
 force dashboard
 ```
 
+## Worker execution
+
+Use the absolute worker launcher supplied in the FORCE run prompt. The per-run launcher pins the host clients and checks the project Hermes gateway before asking it to run a worker. The gateway runs worker tools in the project Docker container. FORCE tests the same launcher with a live DeepSeek probe before starting Claude or Codex. On launch, FORCE backs up and upgrades its original generated project runner. A custom project runner stays in place.
+
 ## Specification and completion
 
 FORCE reads the entire approved Markdown specification and binds authorization to its SHA-256. Headings, numbering and a phase list are optional. Claude and Codex use the same plan in `~/.force/plans/<project-id>/<spec-hash>/implementation-plan.json`. The plan traces requirements and acceptance conditions to source lines, records work and commits, and specifies checks for FORCE to rerun. The original specification stays approved and unchanged.
