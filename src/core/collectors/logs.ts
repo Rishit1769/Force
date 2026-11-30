@@ -135,19 +135,6 @@ export function homeLogs(home: string, redact: (text: string) => string = () => 
   );
 }
 
-export function egressLogs(
-  forceHome: string,
-  projectId: string,
-  redact: (text: string) => string = defaultRedact,
-): Src<string> {
-  const file = join(forceHome, "logs", "egress", `${projectId}.jsonl`);
-  const text = tail(file);
-  if (text === null) {
-    return srcMissing(`no egress log for project ${projectId}`);
-  }
-  return srcAvailable(redact(text), newestIso([file]));
-}
-
 /** Split a tail into non-empty lines (used by the SSE event feed). */
 export function tailLines(file: string | null, maxBytes = DEFAULT_TAIL_BYTES): string[] {
   if (file === null) return [];

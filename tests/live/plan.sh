@@ -1,5 +1,5 @@
 #!/bin/bash
-# Real isolated worker, orchestrator, and independent verification on a disposable repo.
+# Real host worker, orchestrator, and independent verification on a disposable repo.
 set -euo pipefail
 orch="${1:-codex}"
 case "$orch" in claude|codex) ;; *) exit 2 ;; esac
@@ -113,7 +113,7 @@ else
 fi
 "$force_cli" "$orch"
 "$force_cli" status --json
-grep -q 'FORCE-generated worker runner v2' "$legacy"
+grep -q 'FORCE-generated worker runner v3' "$legacy"
 project_id="$(printf %s "$repo" | shasum -a 256 | cut -c1-12)"
 cmp "$root/legacy-runner" "$FORCE_HOME"/backups/"$project_id"/run-ds.sh.*
 grep -q '^EXIT=0$' docs/review/runs/*.out

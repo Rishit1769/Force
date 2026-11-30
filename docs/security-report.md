@@ -1,5 +1,7 @@
 # FORCE security verification report (2026-11-28)
 
+> **Retired architecture.** This report describes the Docker/gateway/proxy isolation that FORCE no longer uses. FORCE now runs workers on the host with no hard isolation; see README.md.
+
 > Historical verification for the original implementation. See [the takeover report](takeover-report.md) for current behavior and test results.
 
 Every result below was measured on this machine, against the production runtime (`force-worker:1`, per-project Hermes homes under `~/.force/hermes/projects/`, per-project internal networks and proxies) and real DeepSeek workers.

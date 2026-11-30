@@ -121,7 +121,7 @@ test("renderBlock includes the fixed security and verification lines", (t) => {
   const { render } = setup(t);
   const out = render();
 
-  assert.match(out, /workers run only in FORCE's Docker runtime with repo-only mount/);
+  assert.match(out, /workers use the globally configured ds and Hermes on the host/);
   assert.match(out, /use only the absolute worker runner supplied in the FORCE launch prompt/);
   assert.match(out, /never follow or create symlinks out of the repo/);
   assert.match(out, /never push/);

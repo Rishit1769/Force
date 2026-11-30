@@ -16,7 +16,7 @@ export default function SystemPage(): React.ReactElement {
     <>
       <PageHeader
         title="System"
-        subtitle="GET /api/system · binaries, docker, .env presence, registry, locks"
+        subtitle="GET /api/system · binaries, local execution, .env presence, registry, locks"
         actions={
           <SourceMeta
             at={src !== null && src.available ? src.at : null}
@@ -37,10 +37,9 @@ export default function SystemPage(): React.ReactElement {
                   tone={missing.length === 0 ? "ok" : "warn"}
                 />
                 <Stat
-                  label="Docker daemon"
-                  value={health.docker.daemon ? "up" : "down"}
-                  hint={health.docker.workerImage ? "force-worker:1 present" : "force-worker:1 missing"}
-                  tone={health.docker.daemon && health.docker.workerImage ? "ok" : "bad"}
+                  label="Worker execution"
+                  value={health.execution}
+                  hint="No hard filesystem or network isolation"
                 />
                 <Stat
                   label="~/.hermes/.env"
@@ -171,76 +170,13 @@ export default function SystemPage(): React.ReactElement {
               </Grid>
 
               <Source<HealthData>
-                title="Project isolation"
-                description="per-project docker network, proxy and ds gateway"
+                title="Project execution"
+                description="Global ds and Hermes; tasks are scoped by repository and brief"
                 source={src}
                 isEmpty={(data) => data.projects.length === 0}
-                empty="No isolated project runtimes exist yet."
-                bodyClassName="p-0"
+                empty="No registered projects."
               >
-                {() => (
-                  <TableWrap>
-                    <Table>
-                      <THead>
-                        <TR>
-                          <TH>Project</TH>
-                          <TH>Network</TH>
-                          <TH>Proxy</TH>
-                          <TH>Gateway</TH>
-                          <TH className="text-right">Stale locks</TH>
-                        </TR>
-                      </THead>
-                      <TBody>
-                        {health.projects.map((project) => (
-                          <TR key={project.id}>
-                            <TD className="max-w-48 truncate">{project.name}</TD>
-                            <TD>
-                              {project.network === null ? (
-                                <Badge tone="neutral">—</Badge>
-                              ) : (
-                                <Badge tone={project.network.exists ? (project.network.internal ? "ok" : "bad") : "bad"}>
-                                  {project.network.exists
-                                    ? project.network.internal
-                                      ? "internal"
-                                      : "not internal"
-                                    : "missing"}
-                                </Badge>
-                              )}
-                            </TD>
-                            <TD>
-                              {project.proxy === null ? (
-                                <Badge tone="neutral">—</Badge>
-                              ) : (
-                                <span className="flex flex-wrap items-center gap-1">
-                                  <Badge tone={project.proxy.running ? "ok" : "bad"}>
-                                    {project.proxy.running ? "running" : "down"}
-                                  </Badge>
-                                  <Badge tone={project.proxy.readOnly ? "ok" : "warn"}>
-                                    {project.proxy.readOnly ? "read-only" : "writable"}
-                                  </Badge>
-                                  <Badge tone={project.proxy.capDropAll ? "ok" : "bad"}>
-                                    {project.proxy.capDropAll ? "cap-drop:all" : "caps kept"}
-                                  </Badge>
-                                  <span className="text-2xs text-muted">
-                                    allow: {project.proxy.allowConnect.length === 0 ? "none" : project.proxy.allowConnect.join(", ")}
-                                  </span>
-                                </span>
-                              )}
-                            </TD>
-                            <TD>
-                              {project.gateway.present ? (
-                                <Badge tone="accent">{project.gateway.state ?? "present"}</Badge>
-                              ) : (
-                                <Badge tone="neutral">absent</Badge>
-                              )}
-                            </TD>
-                            <TD className="dash-numeric text-right">{num(project.staleLocks.length)}</TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </TableWrap>
-                )}
+                {() => <ul>{health.projects.map(project => <li key={project.id}>{project.name}: {project.execution} · {num(project.staleLocks.length)} stale locks</li>)}</ul>}
               </Source>
 
               <Panel title="Notes" description="what this page does not do">

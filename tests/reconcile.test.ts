@@ -164,14 +164,12 @@ test("reconcile reports git state, phases, AC evidence and active workers", () =
     assert.deepEqual(report.acVerified, []);
     assert.deepEqual(report.acPending, ["AC-1", "AC-2"]);
 
-    const kinds = report.activeWorkers.map((worker) => worker.kind);
-    assert.ok(kinds.includes("out_without_exit"), JSON.stringify(report.activeWorkers));
-    assert.ok(kinds.includes("lane_lock"), JSON.stringify(report.activeWorkers));
-    assert.ok(kinds.includes("hermes_session"), JSON.stringify(report.activeWorkers));
-    assert.equal(kinds.filter((kind) => kind === "out_without_exit").length, 1);
-    assert.equal(kinds.filter((kind) => kind === "lane_lock").length, 1);
-    assert.equal(kinds.filter((kind) => kind === "hermes_session").length, 1);
-    assert.ok(report.activeWorkers.some((worker) => worker.detail.includes("s-open")));
+    assert.deepEqual(report.activeWorkers, [], "historical markers alone cannot block recovery");
+    const kinds = report.orphanedWorkers.map(worker => worker.kind);
+    assert.ok(kinds.includes("out_without_exit"));
+    assert.ok(kinds.includes("lane_lock"));
+    assert.ok(kinds.includes("hermes_session"));
+    assert.ok(report.orphanedWorkers.some(worker => worker.detail.includes("s-open")));
 
     assert.deepEqual(report.lastRun, {
       id: "r1",

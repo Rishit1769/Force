@@ -457,7 +457,9 @@ test("systemHealth reads versions, db size and stale locks", (t) => {
   if (!src.available) return;
   assert.equal(src.data.forceDbSize !== null && src.data.forceDbSize > 0, true);
   assert.equal(src.data.staleLocks.length, 1);
-  assert.equal(src.data.versions.length, 6);
+  assert.equal(src.data.versions.length, 5);
+  assert.equal(src.data.execution, "local host");
+  assert.equal(src.data.isolation, false);
   assert.equal(src.data.projects.length, 1);
   assert.equal(src.data.mainEnvPresent, existsSync(join(process.env.HOME ?? "", ".hermes/.env")));
 });

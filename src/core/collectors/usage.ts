@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { srcAvailable, srcMissing, type Src } from "./hermes.ts";
+import { epochIso, srcAvailable, srcMissing, type Src } from "./hermes.ts";
 
 export interface UsageData {
   windows: unknown[];
@@ -83,11 +83,11 @@ function num(value: unknown): number {
  * Tokens per day summed across FORCE project Hermes homes. This is token
  * accounting, not subscription quota; the label says so.
  */
-export function tokensByDay(homes: string[]): Src<TokenTotals> {
+export function tokensByDay(homes: string[], options: { mainHome?: string; projectRoots?: string[] } = {}): Src<TokenTotals> {
   const byDate = new Map<string, DayTokens>();
   let readable = 0;
   let newest: string | null = null;
-  for (const home of homes) {
+  for (const home of new Set(homes)) {
     const file = join(home, "state.db");
     if (!existsSync(file)) continue;
     let db: DatabaseSync | null = null;
@@ -97,8 +97,7 @@ export function tokensByDay(homes: string[]): Src<TokenTotals> {
       try {
         rows = db
           .prepare(
-            `SELECT started_at, input_tokens, output_tokens, cache_read_tokens, reasoning_tokens
-             FROM sessions WHERE started_at IS NOT NULL`,
+            `SELECT * FROM sessions WHERE started_at IS NOT NULL`,
           )
           .all() as Record<string, unknown>[];
       } catch {
@@ -106,7 +105,9 @@ export function tokensByDay(homes: string[]): Src<TokenTotals> {
       }
       readable += 1;
       for (const row of rows) {
-        const startedAt = typeof row.started_at === "string" ? row.started_at : null;
+        if (home === options.mainHome && options.projectRoots && !options.projectRoots.some(root =>
+          [row.cwd, row.git_repo_root].some(path => typeof path === "string" && (path === root || path.startsWith(root + "/"))))) continue;
+        const startedAt = epochIso(row.started_at);
         if (startedAt === null) continue;
         const date = startedAt.slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;

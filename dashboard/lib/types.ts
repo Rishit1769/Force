@@ -144,20 +144,6 @@ export interface BinaryVersion {
   version: string | null;
 }
 
-export interface GatewayView {
-  present: boolean;
-  state: string | null;
-}
-
-export interface ProxyInfo {
-  running: boolean;
-  readOnly: boolean;
-  capDropAll: boolean;
-  networks: string[];
-  aliases: string[];
-  allowConnect: string[];
-}
-
 export interface StaleLock {
   projectId: string;
   pid: number;
@@ -167,9 +153,7 @@ export interface StaleLock {
 export interface ProjectHealth {
   id: string;
   name: string;
-  network: { exists: boolean; internal: boolean } | null;
-  proxy: ProxyInfo | null;
-  gateway: GatewayView;
+  execution: "local host";
   staleLocks: StaleLock[];
 }
 
@@ -181,7 +165,8 @@ export interface CollectorErrorView {
 
 export interface HealthData {
   versions: BinaryVersion[];
-  docker: { daemon: boolean; workerImage: boolean };
+  execution: "local host";
+  isolation: false;
   mainEnvPresent: boolean;
   forceDbSize: number | null;
   staleLocks: StaleLock[];
@@ -218,27 +203,6 @@ export interface UsageWindow {
 export interface UsageData {
   windows: UsageWindow[];
   fetched_at: string;
-}
-
-export interface SecurityEvent {
-  id: number;
-  projectId: string | null;
-  runId: string | null;
-  sessionId: string | null;
-  severity: string;
-  kind: string;
-  detail: string;
-  at: string;
-}
-
-export interface GateResult {
-  id: number;
-  runId: string | null;
-  projectId: string | null;
-  checkName: string;
-  ok: boolean | number;
-  detail: string | null;
-  at: string;
 }
 
 export interface Transition {
@@ -314,7 +278,6 @@ export interface ProjectDetail {
 export interface RunDetail {
   run: Run;
   transitions: Transition[];
-  gateResults: GateResult[];
   logs: Src<RunLogs>;
   events: string[];
 }
@@ -357,11 +320,6 @@ export interface TestsPayload {
 export interface UsagePayload {
   quota: Src<UsageData>;
   tokens: Src<TokenTotals>;
-}
-
-export interface SecurityPayload {
-  events: SecurityEvent[];
-  gateResults: GateResult[];
 }
 
 export interface Blocker {

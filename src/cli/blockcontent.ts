@@ -19,10 +19,12 @@ const NOT_SPECIFIED = "(not specified in dream_build.md)";
 const MAX_CHARS = 9000;
 
 const FORCE_SECURITY_LINES = [
-  "- workers run only in FORCE's Docker runtime with repo-only mount, no credentials, read-only package mirror",
+  "- workers use the globally configured ds and Hermes on the host; no hard filesystem or network isolation",
   "- use only the absolute worker runner supplied in the FORCE launch prompt",
   "- never follow or create symlinks out of the repo",
-  "- never push",
+  "- never expose credentials in prompts or logs, or intentionally modify unrelated repositories",
+  "- never perform destructive filesystem operations outside the assigned repository",
+  "- never push or deploy without explicit authorization",
 ];
 
 const VERIFY_LINE =
@@ -180,10 +182,10 @@ function testingSection(spec: Spec | null, scan: ScanResult): string {
 function delegationSection(repo: string): string {
   return [
     "### Delegation",
-    "Use the absolute worker runner in the FORCE launch prompt. When this project entry point is FORCE-managed, it forwards to that same verified runner.",
+    "Use the absolute worker runner in the FORCE launch prompt. When this project entry point is FORCE-managed, it forwards to that same host runner.",
     `\`${repo}/docs/review/runs/run-ds.sh <ABS brief> <ABS out>\``,
     "Brief format (8 sections): Goal, Decisions already made, Code map, Scope, Red first, Checks, Parity, Reply.",
-    "Run parallel workers only on disjoint files and stagger launches 2–3 min. Use lanes via `DS_LANE=<area>` with primers in `docs/ds-lanes/`.",
+    "Run parallel workers only on disjoint files and keep concurrency modest. Use lanes via `DS_LANE=<area>` with primers in `docs/ds-lanes/`.",
   ].join("\n");
 }
 

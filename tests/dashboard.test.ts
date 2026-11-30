@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -232,4 +233,74 @@ test("an out-of-range port is a usage error", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test("an installed CLI upgrades only its dashboard after a production export changes", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "force-dash-upgrade-")));
+  const install = join(root, "install");
+  mkdirSync(install);
+  for (const path of ["src", "bin", "package.json"]) cpSync(join(ROOT, path), join(install, path), { recursive: true });
+  const out = join(install, "dashboard", "out");
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, "index.html"), "<html><head></head><script>window.version=1</script></html>");
+  const home = join(root, "home");
+  const port = await freePort();
+  const children: ChildProcess[] = [];
+  const launch = () => {
+    const child = spawn(process.execPath, ["--no-warnings", join(install, "bin", "force"), "dashboard", "--port", String(port)], {
+      env: envFor(home, { FORCE_NO_OPEN: "1" }), stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.push(child); return child;
+  };
+  t.after(async () => {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) await stopChild(child);
+    rmSync(root, { recursive: true, force: true });
+  });
+  // Emulate an installed server from before build identity was introduced.
+  const apiFile = join(install, "src", "server", "api.ts");
+  const apiSource = readFileSync(apiFile, "utf8");
+  writeFileSync(apiFile, apiSource.replace("dashboard: { revision: DASHBOARD_REVISION, buildId: build.id },", ""));
+  const first = launch();
+  const initial = await waitFor(async () => { const h = await health(port); return h?.pid === first.pid ? h : null; });
+  assert.equal(initial.dashboard, undefined);
+  writeFileSync(apiFile, apiSource);
+  writeFileSync(join(out, "index.html"), "<html><head></head><script>window.version=2</script></html>");
+  const second = launch();
+  let output = "";
+  second.stdout!.on("data", chunk => { output += chunk; });
+  const upgraded = await waitFor(async () => { const h = await health(port); return h?.pid === second.pid ? h : null; });
+  assert.notDeepEqual(upgraded.dashboard, initial.dashboard);
+  await waitFor(async () => first.exitCode === 0 ? true : null);
+  assert.match(output, /Restarted the outdated dashboard server/);
+  const response = await fetch(`http://127.0.0.1:${port}`);
+  const html = await response.text();
+  assert.match(html, /window.version=2/);
+  const reused = spawnSync(process.execPath, ["--no-warnings", join(install, "bin", "force"), "dashboard", "--port", String(port)], {
+    env: envFor(home, { FORCE_NO_OPEN: "1" }), encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(reused.status, 0);
+  assert.match(reused.stdout, /already running/);
+});
+
+
+test("upgrade refuses to signal a server whose OS command is not force dashboard", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "force-dash-owner-")));
+  const port = await freePort();
+  const other = spawn(process.execPath, ["--input-type=module", "-e", `
+    import {createServer} from 'node:http';
+    createServer((req,res)=>res.end(JSON.stringify({app:'force',pid:process.pid,port:${port}}))).listen(${port},'127.0.0.1');
+  `], { stdio: "ignore" });
+  t.after(async () => {
+    if (other.exitCode === null && other.signalCode === null) await stopChild(other);
+    rmSync(root, { recursive: true, force: true });
+  });
+  await waitFor(() => health(port));
+  writeFileSync(join(root, "dashboard.pid"), JSON.stringify({ pid: other.pid, port, started_at: new Date().toISOString() }));
+  const result = spawnSync(process.execPath, ["--no-warnings", BIN, "dashboard", "--port", String(port)], {
+    env: envFor(root, { FORCE_NO_OPEN: "1" }), encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /process ownership could not be verified/);
+  assert.equal((await health(port))?.pid, other.pid, "unrelated process remains alive");
 });

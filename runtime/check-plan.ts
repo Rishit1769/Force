@@ -1,35 +1,7 @@
-import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
-import { join } from "node:path";
 import { projectId } from "../src/core/paths.ts";
 import { readPlan } from "../src/core/plan.ts";
-import { readFileBytesInside, realRoot } from "../src/core/safefs.ts";
+import { realRoot } from "../src/core/safefs.ts";
 import { readSpec } from "../src/core/spec.ts";
-
-function checkRuntime(): void {
-  const { HERMES_HOME, FORCE_CONFIG_HASH, FORCE_GATEWAY_PID, FORCE_GATEWAY_START } = process.env;
-  if (!HERMES_HOME || !FORCE_CONFIG_HASH || !FORCE_GATEWAY_PID || !/^\d+$/.test(FORCE_GATEWAY_PID)) {
-    throw new Error("Missing FORCE gateway binding.");
-  }
-  const pid = Number(FORCE_GATEWAY_PID);
-  if (pid <= 1 || !Number.isSafeInteger(pid)) throw new Error("Invalid FORCE gateway process.");
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw new Error("FORCE gateway is gone.");
-  }
-  const ownerText = readFileBytesInside(HERMES_HOME, "gateway_state.json", 1024 * 1024);
-  const owner = ownerText === null ? null : JSON.parse(ownerText.toString("utf8"));
-  if (owner?.pid !== pid || owner?.start_time !== Number(FORCE_GATEWAY_START) || owner?.gateway_state !== "running" ||
-      typeof owner.hermes_home !== "string" || realRoot(owner.hermes_home) !== realRoot(HERMES_HOME)) {
-    throw new Error("FORCE gateway owner mismatch: expected pid " + pid + " start " + FORCE_GATEWAY_START + "; observed pid " + owner?.pid + " start " + owner?.start_time + " state " + owner?.gateway_state + ".");
-  }
-  const config = readFileBytesInside(HERMES_HOME, "config.yaml", 1024 * 1024);
-  if (config === null || createHash("sha256").update(config).digest("hex") !== FORCE_CONFIG_HASH ||
-      !lstatSync(join(HERMES_HOME, "gateway.sock")).isSocket()) {
-    throw new Error("FORCE Docker configuration or dedicated gateway socket changed.");
-  }
-}
 
 function checkPlan(): void {
   const { FORCE_REPO, FORCE_HOME_DIR, FORCE_PROJECT_ID, FORCE_SPEC_HASH } = process.env;
@@ -61,8 +33,7 @@ function checkPlan(): void {
 }
 
 try {
-  if (process.argv[2] === "--runtime") checkRuntime();
-  else checkPlan();
+  checkPlan();
 } catch (error) {
   process.stderr.write(`FORCE plan check failed: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exitCode = 3;

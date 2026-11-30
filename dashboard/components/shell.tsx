@@ -13,7 +13,6 @@ import {
   ListChecks,
   OctagonAlert,
   Rows3,
-  ShieldCheck,
   SquareTerminal,
   Workflow,
   type LucideIcon,
@@ -41,7 +40,6 @@ export const NAV: NavItem[] = [
   { href: "/tests", label: "Tests", icon: FlaskConical, hint: "verifications + AC matrix" },
   { href: "/usage", label: "Usage", icon: Gauge, hint: "OpenCode Go quota" },
   { href: "/blockers", label: "Blockers", icon: OctagonAlert, hint: "approvals, blocked" },
-  { href: "/security", label: "Security", icon: ShieldCheck, hint: "events, gates, egress" },
   { href: "/system", label: "System", icon: Activity, hint: "health" },
 ];
 

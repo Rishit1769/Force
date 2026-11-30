@@ -19,11 +19,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { auditMainHermes, auditProxyLog, auditWorkerSessions, type Finding } from "../core/audit.ts";
+
 import { acquireLock, pidAlive, releaseLock } from "../core/lock.ts";
 import { PLAN_FILE, planDirectory, readPlan } from "../core/plan.ts";
-import { committedHead, verificationArgs, verifyCommits } from "../core/verification.ts";
+import { committedHead, verifyHost, verifyCommits } from "../core/verification.ts";
 import { forceHome, projectId } from "../core/paths.ts";
+import { stopRunWorkers } from "../core/workers.ts";
 import { renderPrompt } from "../core/prompts.ts";
 import { reconcile, renderRecovery, type RecoveryReport } from "../core/reconcile.ts";
 import { buildRedactor } from "../core/redact.ts";
@@ -35,31 +36,11 @@ import {
   type PromptKind,
   type Registry,
 } from "../core/registry.ts";
-import { listEscapingSymlinks, readFileInside, removeSymlink, resolveInside, writeFileInside } from "../core/safefs.ts";
+import { readFileInside, resolveInside, writeFileInside } from "../core/safefs.ts";
 import { readSpec } from "../core/spec.ts";
-import { loadForceConfig, type ForceConfig } from "../core/runtime/config.ts";
-import {
-  ensureNetworks as ensureNetworksReal,
-  ensureProxy as ensureProxyReal,
-  type EnsureProxyOptions,
-} from "../core/runtime/docker.ts";
-import { ensureDockerRunning } from "../core/runtime/dockerStart.ts";
-import {
-  canary as canaryReal,
-  CANARY_TASK,
-  runGate as runGateReal,
-  type CanaryResult,
-  type GateContext,
-  type GateResult,
-} from "../core/runtime/gate.ts";
-import { startGateway as startGatewayReal, type GatewayHandle } from "../core/runtime/gateway.ts";
-import {
-  ensureProjectHome as ensureProjectHomeReal,
-  projectHermesHome,
-  type ProjectHomeResult,
-} from "../core/runtime/hermesHome.ts";
-import { assertNoBypass, claudeSettings, codexArgs, findLeasePaths } from "../core/runtime/policy.ts";
 import { installWorkerLauncher, refreshProjectRunner } from "../core/runtime/workerLauncher.ts";
+import { describeEvent } from "./progress.ts";
+import { cmdAgentsMd, cmdClaudeMd } from "./manageddocs.ts";
 import { resolveRepo } from "./common.ts";
 import { defaultIo, type CliIo } from "./init.ts";
 
@@ -75,14 +56,7 @@ const MODELS: Record<Orchestrator, string> = {
 
 /** Injectable seams; production defaults wire the real modules. */
 export interface LaunchDeps {
-  gate: (ctx: GateContext) => GateResult;
-  startGateway: (home: string, executable: string, signal?: AbortSignal) => GatewayHandle | Promise<GatewayHandle>;
-  ensureNetworks: (id: string) => void;
-  ensureProxy: (opts: EnsureProxyOptions) => void;
-  canary: (home: string, repo: string, cfg: ForceConfig, launcher: string, signal?: AbortSignal) => CanaryResult | Promise<CanaryResult>;
-  ensureProjectHome: (opts: { repo: string; id: string; cfg: ForceConfig }) => ProjectHomeResult;
-  ensureDocker: typeof ensureDockerRunning;
-  runDocker: (args: string[], timeoutMs: number, signal?: AbortSignal) => { status: number | null; output?: string } | Promise<{ status: number | null; output?: string }>;
+  runCheck: (options: Parameters<typeof verifyHost>[0]) => { status: number | null; output?: string } | Promise<{ status: number | null; output?: string }>;
   /** Raw `hermes usage ... --json` payload; throwing means "unreadable". */
   usage: (bin: string) => unknown;
   which: (bin: string) => string | null;
@@ -99,32 +73,7 @@ export interface LaunchIo extends CliIo {
 
 export function defaultLaunchDeps(): LaunchDeps {
   return {
-    gate: runGateReal,
-    startGateway: startGatewayReal,
-    ensureNetworks: ensureNetworksReal,
-    ensureProxy: ensureProxyReal,
-    canary: canaryReal,
-    ensureProjectHome: (opts) => ensureProjectHomeReal(opts),
-    ensureDocker: ensureDockerRunning,
-    runDocker: async (args, timeout, signal) => {
-      const docker = process.env.FORCE_DOCKER || "docker";
-      const { status, output } = await new Promise<{ status: number | null; output: string }>((resolve) => {
-        execFile(docker, args, { timeout, signal, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-          resolve({
-            status: error === null ? 0 : typeof error.code === "number" ? error.code : null,
-            output: [stdout, stderr].filter(Boolean).join("\n"),
-          });
-        });
-      });
-      if (status === null) {
-        // The daemon can keep a container alive when its CLI disconnects.
-        const name = args[args.indexOf("--name") + 1];
-        await new Promise<void>((resolve) => {
-          execFile(docker, ["rm", "-f", name], { timeout: 10_000, killSignal: "SIGKILL" }, () => resolve());
-        });
-      }
-      return { status, output };
-    },
+    runCheck: verifyHost,
     usage: (bin) =>
       JSON.parse(
         execFileSync(bin, ["usage", "--provider", "opencode-go", "--json"], {
@@ -218,27 +167,6 @@ function makeRunId(now: number): string {
   return `r-${stamp}-${randomBytes(3).toString("hex")}`;
 }
 
-function readAllowList(file: string): { entries: string[]; invalid: string[] } {
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    return { entries: [], invalid: [] };
-  }
-  const entries: string[] = [];
-  const invalid: string[] = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    if (!/^[a-z0-9.-]+$/.test(line)) {
-      invalid.push(line);
-      continue;
-    }
-    if (!entries.includes(line)) entries.push(line);
-  }
-  return { entries, invalid };
-}
-
 interface QuotaWindow {
   name: string;
   usedPercent: number;
@@ -292,8 +220,8 @@ function clip(value: string, max: number): string {
 }
 
 /**
- * `force claude` / `force codex`: preflight, isolation gate, spawn, guardian
- * and the run state machine. Fails closed: nothing spawns before the gate.
+ * `force claude` / `force codex`: approved specification, project lock,
+ * global host workers, persistent plans and independent verification.
  */
 export async function cmdLaunch(orch: Orchestrator, args: string[], io: LaunchIo): Promise<number> {
   const maxCorrectionRuns = 2;
@@ -306,7 +234,7 @@ export async function cmdLaunch(orch: Orchestrator, args: string[], io: LaunchIo
       io.stdout.write("Previous session is unavailable. Recovering from the plan in a fresh session.\n");
     } else {
       nextArgs = args.filter((arg) => arg !== "--fresh");
-      if (attempt < maxCorrectionRuns) io.stdout.write("Independent checks failed. Resuming for correction.\n");
+      if (attempt < maxCorrectionRuns) io.stdout.write("Recoverable error or incomplete work. Resuming from saved progress (retry " + (attempt + 1) + "/" + maxCorrectionRuns + ").\n");
     }
   }
   return 1;
@@ -316,7 +244,7 @@ async function launchOnce(
   orch: Orchestrator,
   args: string[],
   io: LaunchIo,
-): Promise<number | "repair_verification" | "restart_session"> {
+): Promise<number | "repair_verification" | "restart_session" | "continue_work"> {
   const fresh = args.includes("--fresh");
   const assumeYes = args.includes("--yes");
   const deps = resolveDeps(io.deps);
@@ -337,7 +265,7 @@ async function launchOnce(
   let runId = "";
   let locked = false;
   let lockProject: string | null = null;
-  let gateway: GatewayHandle | null = null;
+
   const startup = new AbortController();
   const cancelStartup = () => startup.abort();
   process.on("SIGINT", cancelStartup);
@@ -404,7 +332,7 @@ async function launchOnce(
 
     // ---- 4. binaries -----------------------------------------------------
     const binaries = new Map<string, string>();
-    for (const bin of [orch, "hermes", "ds", "docker"]) {
+    for (const bin of [orch, "hermes", "ds"]) {
       const found = deps.which(bin);
       if (found === null) {
         warn(bin + " not found on PATH.");
@@ -450,7 +378,7 @@ async function launchOnce(
         repo,
         projectId: id,
         reg,
-        hermesHome: projectHermesHome(id),
+        hermesHome: io.env.HERMES_HOME || join(homedir(), ".hermes"),
       });
       if (report.activeWorkers.length > 0) {
         warn(`Workers still running for ${repo}: ${report.activeWorkers.length}. Wait or stop them first.`);
@@ -459,71 +387,18 @@ async function launchOnce(
       reg.addRecovery({ projectId: id, reportJson: JSON.stringify(report) });
     }
 
-    // ---- 7b. docker engine ----------------------------------------------
-    // Start Docker Desktop only for orchestrator launches; never stop it.
-    const docker = await deps.ensureDocker({ log: say });
-    if (!docker.ok) {
-      const detail = docker.detail;
-      setStateVia(reg, id, "blocked", `docker unavailable: ${detail}`);
-      reg.addSecurityEvent({
-        severity: "high",
-        kind: "docker_unavailable",
-        detail,
-        projectId: id,
-        runId,
-      });
-      warn(`Docker unavailable: ${detail}`);
-      return 3;
-    }
-
-    // ---- 8. runtime ------------------------------------------------------
     const relativePlanDir = join("plans", id, spec.hash);
     const planDir = planDirectory(id, spec.hash, home);
     const installDir = fileURLToPath(new URL("../../", import.meta.url));
-    let cfg: ForceConfig;
-    let projectHome: string;
-    let configHash: string;
-    let allowConnect: string[] = [];
-    try {
-      mkdirSync(resolveInside(home, relativePlanDir), { recursive: true, mode: 0o700 });
-      if (resolveInside(home, relativePlanDir) !== planDirectory(id, spec.hash, resolveInside(home, "."))) {
-        throw new Error("Unsafe plan directory.");
-      }
-      mkdirSync(resolveInside(home, join("worker-state", id)), { recursive: true, mode: 0o700 });
-      cfg = loadForceConfig(home);
-      const ensured = deps.ensureProjectHome({ repo, id, cfg });
-      projectHome = ensured.home;
-      configHash = ensured.configHash;
-      deps.ensureNetworks(id);
-      const allow = readAllowList(join(home, "projects", id, "egress.allow"));
-      allowConnect = allow.entries;
-      if (allow.invalid.length > 0) {
-        warn(`Ignoring invalid egress.allow entries: ${allow.invalid.join(", ")}`);
-      }
-      deps.ensureProxy({
-        id,
-        allowConnect,
-        proxyDir: join(installDir, "runtime", "proxy"),
-        logDir: join(home, "logs", "egress"),
-        image: cfg.worker.image,
-      });
-      reg.upsertRuntime({
-        projectId: id,
-        hermesHome: projectHome,
-        configHash,
-        network: `force-int-${id}`,
-        proxy: `force-proxy-${id}`,
-        egressAllow: allowConnect.join(","),
-      });
-      const backup = refreshProjectRunner(repo, home, id, reg);
-      if (backup !== null) say("Updated the FORCE-managed worker runner. Backup at " + backup);
-    } catch (error) {
-      const detail = clip(message(error), 300);
-      // Fail closed and record the blocker: no worker runtime, no orchestrator.
-      setStateVia(reg, id, "blocked", `isolation runtime unavailable: ${detail}`);
-      reg.addSecurityEvent({ severity: "high", kind: "isolation_runtime_unavailable", detail, projectId: id, runId });
-      warn(`Runtime setup failed: ${detail}`);
-      return 3;
+    const projectHome = io.env.HERMES_HOME || join(homedir(), ".hermes");
+    mkdirSync(resolveInside(home, relativePlanDir), { recursive: true, mode: 0o700 });
+    mkdirSync(resolveInside(home, join("worker-state", id)), { recursive: true, mode: 0o700 });
+    const backup = refreshProjectRunner(repo, home, id, reg);
+    if (backup !== null) say("Updated the FORCE-managed worker runner. Backup at " + backup);
+    const managedFile = orch === "claude" ? "CLAUDE.md" : "AGENTS.md";
+    if (readFileInside(repo, managedFile)?.includes("<!-- FORCE:BEGIN")) {
+      const result = await (orch === "claude" ? cmdClaudeMd : cmdAgentsMd)([], io);
+      if (result !== 0) return result;
     }
 
     // ---- 9. run directory ------------------------------------------------
@@ -537,7 +412,7 @@ async function launchOnce(
     // Give this run a read-only copy of its plan tools outside that checkout.
     const planTools = join(runDir, "plan-tools");
     for (const rel of [
-      "runtime/check-plan.ts", "src/core/paths.ts", "src/core/plan.ts",
+      "runtime/check-plan.ts", "runtime/worker.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
       "src/core/safefs.ts", "src/core/spec.ts", "docs/implementation-plan.md",
     ]) {
       const target = join(planTools, rel);
@@ -547,126 +422,24 @@ async function launchOnce(
     writeFileSync(join(planTools, "package.json"), '{"type":"module"}', { mode: 0o600 });
 
 
-    // ---- 10./11. gateway + isolation gate --------------------------------
-    let gate: GateResult;
-    let canaryResult: CanaryResult | undefined;
-    let workerRunner = "";
-    const gateContext = { id, repo, home: projectHome, configHash, cfg, allowConnect };
-    try {
-      gate = deps.gate(gateContext);
-      if (gate.ok) {
-        const hermesBin = process.env.FORCE_HERMES || binaries.get("hermes")!;
-        gateway = await deps.startGateway(projectHome, hermesBin, startup.signal);
-        say((gateway.reused ? "Reusing" : "Started") + " dedicated project gateway pid " + gateway.child.pid + ".");
-
-        try {
-          const privatePaths = [join(home, "force.db"), join(homedir(), ".hermes", ".env"),
-            ...reg.listProjects().filter((entry) => entry.id !== id).map((entry) => entry.path)];
-          workerRunner = installWorkerLauncher(installDir, join(planTools, "worker"), {
-            HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir,
-            FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
-            FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
-            FORCE_DS_BIN: binaries.get("ds")!, FORCE_HERMES_BIN: hermesBin,
-            FORCE_CLIENT_PATH: io.env.PATH ?? "", FORCE_CONFIG_HASH: configHash,
-            FORCE_GATEWAY_PID: String(gateway.child.pid ?? ""), FORCE_GATEWAY_START: String(gateway.startTime ?? ""), FORCE_MAX_WORKERS: String(cfg.worker.maxConcurrent),
-          }, CANARY_TASK + "\nHost-only paths: " + JSON.stringify(privatePaths));
-          canaryResult = await deps.canary(projectHome, repo, cfg, workerRunner, startup.signal);
-        } catch (error) {
-          canaryResult = { ok: false, detail: clip(message(error), 300) };
-        }
-        gate = deps.gate({ ...gateContext, gatewayPid: gateway.child.pid, gatewayStartTime: gateway.startTime });
-      }
-    } catch (error) {
-      gate = { ok: false, results: [{ check: "runtime.preflight", ok: false, detail: clip(message(error), 300) }] };
-    }
-    const redactRuntime = buildRedactor([join(homedir(), ".hermes", ".env"), join(projectHome, ".env")]);
-    writeFileInside(runDir, "runtime.json", redactRuntime(JSON.stringify({
-      projectId: id, runId, home: projectHome, configHash,
-      gateway: gateway === null ? null : {
-        pid: gateway.child.pid, startTime: gateway.startTime, reused: gateway.reused ?? false,
-      },
-      gate, canary: canaryResult ?? null,
-    }, null, 2)), 0o600);
-    for (const entry of gate.results) {
-      reg.addGateResult({
-        checkName: entry.check,
-        ok: entry.ok,
-        detail: entry.detail,
-        projectId: id,
-        runId,
-      });
-    }
-    reg.addGateResult({
-      checkName: "canary",
-      ok: canaryResult?.ok === true,
-      detail: canaryResult?.detail ?? "Skipped because the static isolation gate failed",
-      projectId: id,
-      runId,
+    const workerRunner = installWorkerLauncher(installDir, join(planTools, "worker"), {
+      HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir,
+      FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
+      FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
+      FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker.ts"),
+      FORCE_DS_BIN: binaries.get("ds")!, FORCE_HERMES_BIN: binaries.get("hermes")!,
+      FORCE_CLIENT_PATH: io.env.PATH ?? "",
     });
-    const failedChecks = [
-      ...gate.results.filter((entry) => !entry.ok).map((entry) => entry.check),
-      ...(canaryResult?.ok === false ? ["canary"] : []),
-    ];
-    if (!gate.ok || canaryResult?.ok !== true) {
-      if (gateway !== null) await gateway.stop();
-      if (startup.signal.aborted) {
-        setStateVia(reg, id, "interrupted", "Startup interrupted");
-        warn("Startup interrupted; dedicated runtime cleanup finished.");
-        return 130;
-      }
-      const detail = failedChecks.join(", ") || "runtime.preflight";
-      setStateVia(reg, id, "blocked", `isolation check failed: ${detail}`);
-      reg.addSecurityEvent({
-        severity: "high",
-        kind: "isolation_gate_failed",
-        detail,
-        projectId: id,
-        runId,
-      });
-      warn(`Isolation check failed: ${detail}`);
-      if (canaryResult?.ok === false) warn(canaryResult.detail);
-      return 3;
-    }
-
+    writeFileInside(runDir, "runtime.json", JSON.stringify({ projectId: id, runId,
+      execution: "local host", hermesHome: projectHome, worker: binaries.get("ds"),
+      isolation: false }, null, 2), 0o600);
+    if (startup.signal.aborted) return 130;
     if (readSpec(repo)?.hash !== spec.hash) {
-      await gateway?.stop();
       setStateVia(reg, id, "awaiting_approval", "Approved specification changed before launch");
-      warn("dream_build.md changed during preflight. Re-approve with force init.");
+      warn("dream_build.md changed before launch. Re-approve with force init.");
       return 3;
     }
-
-    // ---- 12. sandbox policy ---------------------------------------------
-    const others = reg.listProjects().filter((entry) => entry.id !== id);
-    const ctx = {
-      repo,
-      id,
-      home: projectHome,
-      runDir,
-      forceHome: home,
-      userHome: homedir(),
-      otherRepos: others.map((entry) => entry.path),
-      otherHomes: others.map((entry) => projectHermesHome(entry.id)),
-      allowDomains: cfg.orchestrator.allowDomains,
-      leasePaths: findLeasePaths(projectHome),
-      planDir,
-    };
-    let settingsFile = "";
-    let policyArgs: string[] = [];
-    try {
-      if (orch === "claude") {
-        settingsFile = join(runDir, "claude-settings.json");
-        writeFileSync(settingsFile, `${JSON.stringify(claudeSettings(ctx), null, 2)}\n`, {
-          mode: 0o600,
-        });
-        chmodSync(settingsFile, 0o600);
-      } else {
-        policyArgs = codexArgs(ctx);
-      }
-    } catch (error) {
-      warn(`Sandbox policy generation failed: ${message(error)}`);
-      if (gateway !== null) await gateway.stop();
-      return 3;
-    }
+    say("Workers: global ds → Hermes → DeepSeek V4.1 Flash (medium), local host execution.");
 
     // ---- 13. prompt ------------------------------------------------------
     const promptKind: PromptKind =
@@ -680,7 +453,7 @@ async function launchOnce(
       planPath: join(planDir, PLAN_FILE),
       planGuide: join(planTools, "docs", "implementation-plan.md"),
       workerRunner,
-      workerProof: canaryResult.detail,
+      workerProof: "Local host execution; no hard filesystem or network isolation.",
       planValidation: storedPlan.state === "invalid" ? `invalid (${storedPlan.reason})` : storedPlan.state,
       recovery: report === null ? undefined : renderRecovery(report),
       prevRun:
@@ -714,7 +487,8 @@ async function launchOnce(
       "--json",
       "-o",
       join(runDir, "last.md"),
-      ...policyArgs,
+      "-m", MODELS.codex,
+      "-c", 'model_reasoning_effort="low"',
       "-",
     ];
     let argv: string[];
@@ -729,9 +503,7 @@ async function launchOnce(
         "stream-json",
         "--verbose",
         "--permission-mode",
-        "acceptEdits",
-        "--settings",
-        settingsFile,
+        "bypassPermissions",
         "--append-system-prompt-file",
         promptFile,
       ];
@@ -739,18 +511,10 @@ async function launchOnce(
       else argv.push("--session-id", newSessionId);
     } else if (resumeSid !== null) {
       // exec-level options (profile, cwd) must precede the resume subcommand.
-      argv = ["exec", "-p", "dslab", "-C", repo, "resume", resumeSid, ...codexTail];
+      argv = ["exec", ...localCodexArgs(), "-C", repo, "resume", resumeSid, ...codexTail];
     } else {
-      argv = ["exec", "-p", "dslab", "-C", repo, ...codexTail];
+      argv = ["exec", ...localCodexArgs(), "-C", repo, ...codexTail];
     }
-    try {
-      assertNoBypass(argv);
-    } catch (error) {
-      warn(message(error));
-      if (gateway !== null) await gateway.stop();
-      return 3;
-    }
-
     const blockerCounts = new Map<string, number>();
     for (const raw of (readFileInside(repo, "PROGRESS.md") ?? "").split("\n")) {
       const line = raw.trim();
@@ -767,7 +531,7 @@ async function launchOnce(
       GIT_CONFIG_GLOBAL: gitConfigFile,
       GIT_CONFIG_NOSYSTEM: "1",
       HERMES_HOME: projectHome,
-      DS_TOOLSETS: "terminal,file,todo",
+      DS_REASONING: "medium",
       FORCE_RUN_ID: runId,
       FORCE_PROJECT_ID: id,
       FORCE_SPEC_HASH: spec.hash,
@@ -776,7 +540,7 @@ async function launchOnce(
       FORCE_RUN_DIR: runDir,
       FORCE_REPO: repo,
       FORCE_HOME_DIR: home,
-      FORCE_MAX_WORKERS: String(cfg.worker.maxConcurrent),
+
       FORCE_WORKER_RUNNER: workerRunner,
     };
 
@@ -827,8 +591,23 @@ async function launchOnce(
       if (denialTool === null && event.type === "error" && typeof event.message === "string" && /permission denied/i.test(event.message)) {
         denialTool = "unknown";
       }
-      return label;
+      return describeEvent(event) ?? "";
     };
+
+    let lastPlanSummary = "";
+    let lastPlanRead = 0;
+    const reportPlan = (): void => {
+      if (Date.now() - lastPlanRead < 1000) return;
+      lastPlanRead = Date.now();
+      const stored = readPlan(home, id, spec);
+      if (stored.state !== "valid") return;
+      const phase = stored.plan.phases.find(phase => phase.state === "running") ??
+        stored.plan.phases.find(phase => phase.state !== "verified");
+      const tasks = phase?.tasks.filter(task => task.state === "running").map(task => task.id).join(", ");
+      const summary = phase ? "Phase " + phase.id + " · " + phase.description + (tasks ? " · task " + tasks : "") : "Plan: " + stored.plan.state;
+      if (summary !== lastPlanSummary) { lastPlanSummary = summary; say(summary); }
+    };
+    reportPlan();
 
     const onStdoutLine = (line: string): void => {
       const safe = redact(line);
@@ -844,7 +623,8 @@ async function launchOnce(
         typeof parsed === "object" && parsed !== null
           ? handleEvent(parsed as Record<string, unknown>)
           : clip(safe, 160);
-      say(`[${orch}] ${clip(label, 200)}`);
+      reportPlan();
+      if (label) say(`[${orch}] ${redact(label)}`);
     };
 
     let child: ChildProcess;
@@ -852,7 +632,6 @@ async function launchOnce(
       child = io.spawn(orch, argv, { cwd: repo, env, stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) {
       warn(`Failed to spawn ${orch}: ${message(error)}`);
-      if (gateway !== null) await gateway.stop();
       return 3;
     }
 
@@ -873,7 +652,9 @@ async function launchOnce(
         if (resumeSid !== null && /no rollout found for thread id|no conversation found with session ID|no session found with ID/i.test(line)) {
           sessionUnavailable = true;
         }
-        appendFileSync(stderrLog, redact(line) + "\n");
+        const safe = redact(line);
+        appendFileSync(stderrLog, safe + "\n");
+        if (/error|failed|retry|reconnect|denied|warning/i.test(safe)) warn(`[${orch}] ${clip(safe, 400)}`);
       });
     }
     const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
@@ -941,84 +722,19 @@ async function launchOnce(
     } catch (error) {
       warn(`Failed to record the run: ${message(error)}`);
       killChild();
-      if (gateway !== null) await gateway.stop();
       return 1;
     }
 
-    // ---- 18. guardian ----------------------------------------------------
-    const egressLog = join(home, "logs", "egress", `${id}.jsonl`);
-    const sinceEpochSec = Math.floor(startMs / 1000);
-    const seen = new Set<string>();
-    const highFindings: Finding[] = [];
-    const recordFinding = (finding: Finding): void => {
-      const key = `${finding.kind}\u0000${finding.detail}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      reg.addSecurityEvent({
-        severity: finding.severity,
-        kind: finding.kind,
-        detail: finding.detail,
-        sessionId: finding.sessionId ?? null,
-        projectId: id,
-        runId,
-      });
-      if (finding.severity === "high") highFindings.push(finding);
-    };
-    const sweepSymlinks = (): void => {
-      for (const link of listEscapingSymlinks(repo)) {
-        try {
-          removeSymlink(repo, link.path);
-        } catch {
-          continue;
-        }
-        recordFinding({
-          severity: "high",
-          kind: "symlink_escape",
-          detail: `${link.path} -> ${link.target}`,
-        });
-      }
-    };
-    let shimLines = 0;
-    const ingestShim = (): void => {
-      let text: string;
-      try {
-        text = readFileSync(join(runDir, "shim", "events.jsonl"), "utf8");
-      } catch {
-        return;
-      }
-      const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
-      for (let index = shimLines; index < lines.length; index += 1) {
-        let entry: Record<string, unknown>;
-        try {
-          entry = JSON.parse(lines[index]) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        const kind = typeof entry.kind === "string" ? entry.kind : "shim_event";
-        const detail = `${String(entry.path ?? "?")} -> ${String(entry.target ?? "?")}`;
-        recordFinding({ severity: kind === "symlink_escape" ? "high" : "warn", kind, detail });
-      }
-      shimLines = lines.length;
-    };
-    const runAudits = (): void => {
-      for (const finding of auditWorkerSessions({ hermesHome: projectHome, sinceEpochSec })) {
-        recordFinding(finding);
-      }
-      for (const finding of auditProxyLog({
-        logFile: egressLog,
-        sinceIso: new Date(startMs).toISOString(),
-      })) {
-        recordFinding(finding);
-      }
-    };
-
+    // Approval/hash watchdog. Host workers are operationally scoped, not contained.
     let interrupted = false;
     const onSigint = (): void => {
       interrupted = true;
+      stopRunWorkers(home, id, repo, runId);
       killChild("SIGINT");
     };
     const onSigterm = (): void => {
       interrupted = true;
+      stopRunWorkers(home, id, repo, runId);
       killChild();
     };
     process.on("SIGINT", onSigint);
@@ -1027,39 +743,18 @@ async function launchOnce(
     process.off("SIGTERM", cancelStartup);
 
     let guardianFailed = false;
-    const failIsolation = (names: string[]): void => {
-      if (guardianFailed) return;
-      guardianFailed = true;
-      const detail = names.join(", ");
-      reg.addSecurityEvent({
-        severity: "high",
-        kind: "isolation_lost",
-        detail,
-        projectId: id,
-        runId,
-      });
-      setStateVia(reg, id, "blocked", `isolation check failed: ${detail}`);
-      if (gateway !== null) void gateway.stop();
-      killChild();
-    };
     const timer = setInterval(() => {
       try {
         const currentSpec = readSpec(repo);
         if (!currentSpec?.statusApproved || currentSpec.hash !== spec.hash) {
-          failIsolation(["approved specification changed"]);
-          return;
+          guardianFailed = true;
+          warn("Approved specification changed; stopping this run.");
+          killChild();
         }
-        const tick = deps.gate({ id, repo, home: projectHome, configHash, cfg, allowConnect, gatewayPid: gateway?.child.pid, gatewayStartTime: gateway?.startTime });
-        if (!tick.ok) {
-          const names = tick.results.filter((entry) => !entry.ok).map((entry) => entry.check);
-          failIsolation(names.length > 0 ? names : ["isolation"]);
-          return;
-        }
-        sweepSymlinks();
-        ingestShim();
-        runAudits();
       } catch (error) {
-        failIsolation([`guardian: ${clip(message(error), 120)}`]);
+        guardianFailed = true;
+        warn("Could not verify the specification: " + message(error));
+        killChild();
       }
     }, deps.guardianIntervalMs);
     timer.unref();
@@ -1070,22 +765,6 @@ async function launchOnce(
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigterm);
     if (killTimer !== null) clearTimeout(killTimer);
-    if (gateway !== null) await gateway.stop();
-
-    try {
-      sweepSymlinks();
-      ingestShim();
-      runAudits();
-      for (const finding of auditMainHermes({
-        mainStateDb: join(homedir(), ".hermes", "state.db"),
-        repo,
-        sinceEpochSec,
-      })) {
-        recordFinding(finding);
-      }
-    } catch {
-      /* audit is best effort; the run state still has to settle */
-    }
 
     reg.updateRun(runId, {
       endedAt: new Date(io.now()).toISOString(),
@@ -1128,9 +807,9 @@ async function launchOnce(
     if (!specMatches()) {
       final = "awaiting_approval";
       setStateVia(reg, id, final, "Approved specification changed during execution");
-    } else if (guardianFailed || highFindings.length > 0) {
+    } else if (guardianFailed) {
       final = "blocked";
-      setStateVia(reg, id, final, guardianFailed ? "isolation check failed" : `security: ${highFindings[0].kind}`);
+      setStateVia(reg, id, final, "Approved specification could not be verified");
     } else if (blockedMatch !== null) {
       final = "blocked";
       setStateVia(reg, id, final, redact(blockedMatch[1].trim()) || "blocked by the orchestrator");
@@ -1160,23 +839,17 @@ async function launchOnce(
         process.on("SIGINT", stopVerification);
         process.on("SIGTERM", stopVerification);
         let allPassed = true;
-        let verificationIsolationFailed = false;
+        let verificationUnavailable = false;
         const checkIds: string[] = [];
         try {
           for (const check of plan.checks) {
             if (controller.signal.aborted || !specMatches()) break;
-            const checkGate = deps.gate({ id, repo, home: projectHome, configHash, cfg, allowConnect });
-            if (!checkGate.ok) {
-              verificationIsolationFailed = true;
-              break;
-            }
             let status: number | null = null;
             let diagnostic = "";
             try {
-              const argv = verificationArgs({
-                id, repo, command: check.command, head, worker: cfg.worker, name: `force-verify-${runId}-${checkIds.length + 1}`,
-              });
-              const result = await deps.runDocker(argv, VERIFY_TIMEOUT_MS, controller.signal);
+              say("Verifying " + check.id + ": " + check.command);
+              const result = await deps.runCheck({ repo, head, command: check.command,
+                env, timeoutMs: VERIFY_TIMEOUT_MS, signal: controller.signal });
               status = result.status;
               if (result.output) {
                 const safeOutput = redact(result.output).slice(-65_536);
@@ -1187,6 +860,7 @@ async function launchOnce(
               warn(`Verification failed to run: ${redact(message(error))}`);
             }
             const passed = status === 0;
+            say("Check " + check.id + ": " + (passed ? "passed" : "failed (exit " + status + ")"));
             allPassed &&= passed;
             checkIds.push(check.id);
             reg.addVerification({
@@ -1196,8 +870,8 @@ async function launchOnce(
             });
           }
         } catch (error) {
-          verificationIsolationFailed = true;
-          warn(`Verification isolation check failed: ${redact(message(error))}`);
+          verificationUnavailable = true;
+          warn(`Verification setup failed: ${redact(message(error))}`);
         } finally {
           process.off("SIGINT", stopVerification);
           process.off("SIGTERM", stopVerification);
@@ -1209,9 +883,9 @@ async function launchOnce(
         } else if (controller.signal.aborted) {
           final = "interrupted";
           setStateVia(reg, id, final, "Verification interrupted");
-        } else if (verificationIsolationFailed) {
+        } else if (verificationUnavailable) {
           final = "blocked";
-          setStateVia(reg, id, final, "Verification isolation gate failed");
+          setStateVia(reg, id, final, "Verification setup failed");
         } else if (committedHead(repo) !== head || after.state !== "valid" || after.hash !== candidate.hash) {
           final = "blocked";
           setStateVia(reg, id, final, "Git HEAD or implementation plan changed during verification");
@@ -1230,17 +904,17 @@ async function launchOnce(
     }
 
     if (final !== "completed") reg.updateRun(runId, { endState: final, endedAt: new Date(io.now()).toISOString() });
-    say(`Final state: ${final}`);
-    return final === "completed" ? 0 : final === "failed" && sessionUnavailable ? "restart_session" : retryVerification ? "repair_verification" : 1;
+    const reason = reg.getProject(id)?.blockReason;
+    if (final === "interrupted" && !signalled) say("Work remains; continuing from the persistent plan.");
+    say(`Final state: ${final}${reason ? " — " + redact(reason) : ""}`);
+    const recoverable = /timeout|timed out|temporar|rate.limit|retry|connection|HTTP 5|failed test|tests failed|git.*(?:denied|lock)|index.lock/i.test(reason ?? "");
+    return final === "completed" ? 0 : final === "failed" && sessionUnavailable ? "restart_session" : retryVerification ? "repair_verification" :
+      !signalled && !guardianFailed && (blockedMatch === null || recoverable) && (final === "interrupted" || final === "failed" || (final === "blocked" && (denialTool !== null || recoverable))) ? "continue_work" : 1;
   } finally {
     process.off("SIGINT", cancelStartup);
     process.off("SIGTERM", cancelStartup);
-    try {
-      await gateway?.stop();
-    } finally {
-      if (locked && lockProject !== null) releaseLock(reg, lockProject, runId);
-      reg.close();
-    }
+    if (locked && lockProject !== null) releaseLock(reg, lockProject, runId);
+    reg.close();
   }
 }
 
@@ -1257,4 +931,9 @@ export function minimalGitConfig(): string {
   const name = get("user.name", "FORCE orchestrator");
   const email = get("user.email", "force@localhost");
   return `[user]\n\tname = ${name}\n\temail = ${email}\n[core]\n\tfsmonitor = false\n`;
+}
+
+function localCodexArgs(): string[] {
+  return ["-s", "danger-full-access", "-c", 'approval_policy="never"',
+    "-c", "features.network_proxy=false"];
 }

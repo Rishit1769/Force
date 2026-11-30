@@ -100,34 +100,6 @@ export interface Approval {
   approvedAt: string;
 }
 
-export interface SecurityEvent {
-  id: number;
-  projectId: string | null;
-  runId: string | null;
-  sessionId: string | null;
-  severity: Severity;
-  kind: string;
-  detail: string;
-  at: string;
-}
-
-export interface NewSecurityEvent {
-  severity: Severity;
-  kind: string;
-  detail: string;
-  projectId?: string | null;
-  runId?: string | null;
-  sessionId?: string | null;
-}
-
-export interface NewGateResult {
-  checkName: string;
-  ok: boolean;
-  runId?: string | null;
-  projectId?: string | null;
-  detail?: string | null;
-}
-
 export interface NewVerification {
   projectId: string;
   command: string;
@@ -146,25 +118,6 @@ export interface NewBackup {
 export interface NewRecovery {
   projectId: string;
   reportJson: string;
-}
-
-export interface Runtime {
-  projectId: string;
-  hermesHome: string;
-  configHash: string;
-  network: string;
-  proxy: string;
-  egressAllow: string;
-  updatedAt: string;
-}
-
-export interface NewRuntime {
-  projectId: string;
-  hermesHome: string;
-  configHash: string;
-  network: string;
-  proxy: string;
-  egressAllow?: string;
 }
 
 export interface LockRow {
@@ -287,37 +240,8 @@ const MIGRATIONS: readonly string[] = [
     at TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS security_events (
-    id INTEGER PRIMARY KEY,
-    project_id TEXT,
-    run_id TEXT,
-    session_id TEXT,
-    severity TEXT NOT NULL CHECK(severity IN ('info','warn','high')),
-    kind TEXT NOT NULL,
-    detail TEXT NOT NULL,
-    at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS sec_project ON security_events(project_id, at);
 
-  CREATE TABLE IF NOT EXISTS runtimes (
-    project_id TEXT PRIMARY KEY,
-    hermes_home TEXT NOT NULL,
-    config_hash TEXT NOT NULL,
-    network TEXT NOT NULL,
-    proxy TEXT NOT NULL,
-    egress_allow TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-  );
 
-  CREATE TABLE IF NOT EXISTS gate_results (
-    id INTEGER PRIMARY KEY,
-    run_id TEXT,
-    project_id TEXT,
-    check_name TEXT NOT NULL,
-    ok INTEGER NOT NULL,
-    detail TEXT,
-    at TEXT NOT NULL
-  );
 
   CREATE TABLE IF NOT EXISTS collector_errors (
     id INTEGER PRIMARY KEY,
@@ -601,48 +525,6 @@ export class Registry {
     return rows.map(toRun);
   }
 
-  addSecurityEvent(event: NewSecurityEvent): void {
-    this.prepare(
-      `INSERT INTO security_events (project_id, run_id, session_id, severity, kind, detail, at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      event.projectId ?? null,
-      event.runId ?? null,
-      event.sessionId ?? null,
-      event.severity,
-      event.kind,
-      event.detail,
-      now(),
-    );
-  }
-
-  listSecurityEvents(options: { projectId?: string | null; limit?: number } = {}): SecurityEvent[] {
-    const limit = options.limit ?? 50;
-    const select = `SELECT id, project_id AS projectId, run_id AS runId, session_id AS sessionId,
-                           severity, kind, detail, at
-                    FROM security_events`;
-    if (options.projectId !== undefined && options.projectId !== null) {
-      return this.prepare(
-        `${select} WHERE project_id = ? ORDER BY at DESC, id DESC LIMIT ?`,
-      ).all(options.projectId, limit) as SecurityEvent[];
-    }
-    return this.prepare(`${select} ORDER BY at DESC, id DESC LIMIT ?`).all(limit) as SecurityEvent[];
-  }
-
-  addGateResult(result: NewGateResult): void {
-    this.prepare(
-      `INSERT INTO gate_results (run_id, project_id, check_name, ok, detail, at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(
-      result.runId ?? null,
-      result.projectId ?? null,
-      result.checkName,
-      result.ok ? 1 : 0,
-      result.detail ?? null,
-      now(),
-    );
-  }
-
   getCompletion(projectId: string, specHash: string): CompletionReceipt | null {
     // An already running dashboard may read a registry from before the migration.
     if (this.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'completions'").get() === undefined) return null;
@@ -688,42 +570,6 @@ export class Registry {
       recovery.reportJson,
       now(),
     );
-  }
-
-  upsertRuntime(runtime: NewRuntime): Runtime {
-    const at = now();
-    this.prepare(
-      `INSERT INTO runtimes (project_id, hermes_home, config_hash, network, proxy, egress_allow, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(project_id) DO UPDATE SET
-         hermes_home = excluded.hermes_home,
-         config_hash = excluded.config_hash,
-         network = excluded.network,
-         proxy = excluded.proxy,
-         egress_allow = excluded.egress_allow,
-         updated_at = excluded.updated_at`,
-    ).run(
-      runtime.projectId,
-      runtime.hermesHome,
-      runtime.configHash,
-      runtime.network,
-      runtime.proxy,
-      runtime.egressAllow ?? "",
-      at,
-    );
-    const stored = this.getRuntime(runtime.projectId);
-    if (stored === undefined) {
-      throw new Error(`Runtime not stored: ${runtime.projectId}`);
-    }
-    return stored;
-  }
-
-  getRuntime(projectId: string): Runtime | undefined {
-    return this.prepare(
-      `SELECT project_id AS projectId, hermes_home AS hermesHome, config_hash AS configHash,
-              network, proxy, egress_allow AS egressAllow, updated_at AS updatedAt
-       FROM runtimes WHERE project_id = ?`,
-    ).get(projectId) as Runtime | undefined;
   }
 
   addCollectorError(source: string, message: string): void {

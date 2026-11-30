@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cmdLaunch, type LaunchDeps, type LaunchIo } from "../src/cli/launch.ts";
@@ -138,14 +138,7 @@ function emptyReport(over: Partial<RecoveryReport> = {}): RecoveryReport {
 
 function baseDeps(ctx: Ctx, onStop: () => void): Partial<LaunchDeps> {
   return {
-    gate: () => ({ ok: true, results: [{ check: "fake.gate", ok: true, detail: "ok" }] }),
-    startGateway: () => ({ child: {} as unknown as ChildProcess, stop: onStop }),
-    ensureNetworks: () => {},
-    ensureProxy: () => {},
-    canary: () => ({ ok: true, detail: "ok" }),
-    ensureProjectHome: () => ({ home: ctx.projectHome, configHash: "config-hash" }),
-    ensureDocker: async () => ({ ok: true, started: false, waitedMs: 0, detail: "already running" }),
-    runDocker: () => ({ status: 0 }),
+    runCheck: () => ({ status: 0, output: "" }),
     usage: () => ({ windows: [] }),
     which: () => "/usr/bin/fake",
     reconcile: () => emptyReport(),
@@ -203,7 +196,7 @@ async function launch(
     stdinIsTTY: false,
     stdoutIsTTY: false,
     readLine: async () => "",
-    env: { ...process.env, ...options.env },
+    env: { ...process.env, HERMES_HOME: ctx.projectHome, ...options.env },
     cwd: ctx.repo,
     spawn,
     now: () => Date.now(),
@@ -215,8 +208,8 @@ async function launch(
 
 function runDirOf(ctx: Ctx): string {
   const dirs = readdirSync(join(ctx.home, "runs"));
-  assert.equal(dirs.length, 1);
-  return join(ctx.home, "runs", dirs[0]);
+  assert.ok(dirs.length >= 1);
+  return join(ctx.home, "runs", withRegistry(reg => reg.latestRun(ctx.id))!.id);
 }
 
 test("an unapproved spec refuses before anything spawns", async () => {
@@ -273,74 +266,14 @@ test("a lock held by a live pid refuses", async () => {
   }
 });
 
-test("a failed isolation gate blocks, releases the lock and never spawns", async () => {
-  const ctx = setup();
-  try {
-    const r = await launch(ctx, "claude", [], {
-      skipSpawn: true,
-      deps: {
-        gate: () => ({
-          ok: false,
-          results: [
-            { check: "proxy.hardened", ok: false, detail: "capDropAll=false" },
-            { check: "docker.daemon", ok: true, detail: "reachable" },
-          ],
-        }),
-      },
-    });
-    assert.equal(r.code, 3);
-    assert.equal(r.stderr, "Isolation check failed: proxy.hardened\n");
-    assert.equal(r.spawned.length, 0);
-    assert.equal(stateOf(ctx), "blocked");
-    assert.equal(withRegistry((reg) => lockHolder(reg, ctx.id)), undefined);
-    assert.ok(
-      withRegistry((reg) =>
-        reg.listSecurityEvents({ projectId: ctx.id }).some((e) => e.kind === "isolation_gate_failed"),
-      ),
-    );
-  } finally {
-    ctx.restore();
-  }
-});
-
-test("docker unavailable blocks, records the reason and never spawns", async () => {
-  const ctx = setup();
-  try {
-    const r = await launch(ctx, "claude", [], {
-      skipSpawn: true,
-      deps: {
-        ensureDocker: async () => ({
-          ok: false,
-          started: true,
-          waitedMs: 180_000,
-          detail: "Docker did not become ready within 180s",
-        }),
-      },
-    });
-    assert.equal(r.code, 3);
-    assert.equal(r.stderr, "Docker unavailable: Docker did not become ready within 180s\n");
-    assert.equal(r.spawned.length, 0);
-    assert.equal(stateOf(ctx), "blocked");
-    assert.equal(withRegistry((reg) => lockHolder(reg, ctx.id)), undefined);
-    assert.ok(
-      withRegistry((reg) =>
-        reg.listSecurityEvents({ projectId: ctx.id }).some((e) => e.kind === "docker_unavailable"),
-      ),
-    );
-    assert.equal(withRegistry((reg) => reg.getProject(ctx.id)?.blockReason), "docker unavailable: Docker did not become ready within 180s");
-  } finally {
-    ctx.restore();
-  }
-});
-
 test("claude argv is exact and the child env is pinned", async () => {
   const ctx = setup();
   try {
     const r = await launch(ctx, "claude", []);
-    assert.equal(r.spawned.length, 1);
+    assert.equal(r.spawned.length, 3);
     const { command, args, options } = r.spawned[0];
     assert.equal(command, "claude");
-    const runDir = runDirOf(ctx);
+    const runDir = options.env!.FORCE_RUN_DIR!;
     assert.match(basename(runDir), /^r-\d{14}-[0-9a-f]{6}$/);
     assert.match(args[args.length - 1], /^[0-9a-f-]{36}$/);
     assert.deepEqual(args, [
@@ -353,26 +286,15 @@ test("claude argv is exact and the child env is pinned", async () => {
       "stream-json",
       "--verbose",
       "--permission-mode",
-      "acceptEdits",
-      "--settings",
-      join(runDir, "claude-settings.json"),
+      "bypassPermissions",
       "--append-system-prompt-file",
       join(runDir, "prompt.md"),
       "--session-id",
       args[args.length - 1],
     ]);
-    for (const arg of args) {
-      const forbidden =
-        arg === "-s" ||
-        arg === "--sandbox" ||
-        ["bypassPermissions", "dangerously", "danger-full-access", "--yolo"].some((token) =>
-          arg.includes(token),
-        );
-      assert.equal(forbidden, false, `argv must not contain a bypass: ${arg}`);
-    }
     const env = options.env as NodeJS.ProcessEnv;
     assert.equal(env.HERMES_HOME, ctx.projectHome);
-    assert.equal(env.DS_TOOLSETS, "terminal,file,todo");
+    assert.equal(env.DS_REASONING, "medium");
     assert.equal(env.FORCE_PROJECT_ID, ctx.id);
     assert.equal(env.FORCE_SPEC_HASH, ctx.specHash);
     assert.equal(env.FORCE_PLAN_VALIDATOR, join(runDir, "plan-tools", "runtime", "check-plan.ts"));
@@ -380,15 +302,15 @@ test("claude argv is exact and the child env is pinned", async () => {
     assert.equal(env.FORCE_RUN_DIR, runDir);
     assert.equal(env.FORCE_REPO, ctx.repo);
     assert.equal(env.FORCE_HOME_DIR, ctx.home);
-    assert.equal(env.FORCE_MAX_WORKERS, "3");
+    assert.equal(env.FORCE_GATEWAY_PID, undefined);
     assert.equal(env.FORCE_WORKER_RUNNER, join(runDir, "plan-tools", "worker", "run-worker.sh"));
     assert.ok(existsSync(env.FORCE_WORKER_RUNNER!));
     const runtime = JSON.parse(readFileSync(join(runDir, "runtime.json"), "utf8"));
     assert.equal(runtime.projectId, ctx.id);
-    assert.equal(runtime.canary.ok, true);
-    assert.equal(runtime.home, ctx.projectHome);
+    assert.equal(runtime.isolation, false);
+    assert.equal(runtime.hermesHome, env.HERMES_HOME);
     assert.equal(options.cwd, ctx.repo);
-    assert.equal(existsSync(join(runDir, "claude-settings.json")), true);
+    assert.equal(existsSync(join(runDir, "claude-settings.json")), false);
     assert.equal(existsSync(join(runDir, "prompt.md")), true);
   } finally {
     ctx.restore();
@@ -411,47 +333,18 @@ test("launch upgrades the exact old FORCE runner, backs it up, and validates the
       "",
     ].join("\n");
     writeFileSync(runner, legacy, { mode: 0o755 });
-    let verifiedLauncher = "";
-    const run = await launch(ctx, "codex", [], { deps: {
-      canary: (_home, _repo, _cfg, launcher) => {
-        verifiedLauncher = launcher;
-        assert.match(readFileSync(launcher, "utf8"), /worker\.env/);
-        return { ok: true, detail: "verified project container" };
-      },
-    } });
-    assert.equal(run.spawned[0].options.env?.FORCE_WORKER_RUNNER, verifiedLauncher);
-    assert.match(readFileSync(runner, "utf8"), /worker runner v2/);
+    const run = await launch(ctx, "codex", []);
+    const verifiedLauncher = run.spawned[0].options.env!.FORCE_WORKER_RUNNER!;
+    assert.match(readFileSync(verifiedLauncher, "utf8"), /worker.env/);
+    assert.match(readFileSync(runner, "utf8"), /worker runner v3/);
     const backups = join(ctx.home, "backups", ctx.id);
     assert.equal(readFileSync(join(backups, readdirSync(backups)[0]), "utf8"), legacy);
-    assert.ok(readFileSync(join(runDirOf(ctx), "prompt.md"), "utf8").includes(verifiedLauncher));
+    assert.ok(readFileSync(join(run.spawned[0].options.env!.FORCE_RUN_DIR!, "prompt.md"), "utf8").includes(verifiedLauncher));
   } finally {
     ctx.restore();
   }
 });
 
-
-test("the project lock remains held until asynchronous gateway cleanup finishes", async () => {
-  const ctx = setup();
-  let cleaned = false;
-  try {
-    const run = await launch(ctx, "codex", [], { deps: {
-      startGateway: () => ({
-        child: { pid: process.pid },
-        stop: async () => {
-          assert.ok(withRegistry((reg) => lockHolder(reg, ctx.id)));
-          await new Promise((resolve) => setTimeout(resolve, 25));
-          assert.ok(withRegistry((reg) => lockHolder(reg, ctx.id)));
-          cleaned = true;
-        },
-      }),
-    } });
-    assert.equal(run.code, 1);
-    assert.equal(cleaned, true);
-    assert.equal(withRegistry((reg) => lockHolder(reg, ctx.id)), undefined);
-  } finally {
-    ctx.restore();
-  }
-});
 
 test("a custom project runner is preserved and never selected for preflight", async () => {
   const ctx = setup();
@@ -468,24 +361,25 @@ test("a custom project runner is preserved and never selected for preflight", as
   }
 });
 
-test("codex argv uses exec and never a sandbox flag", async () => {
+test("codex argv uses explicit host execution and pinned model", async () => {
   const ctx = setup();
   try {
     const r = await launch(ctx, "codex", []);
-    assert.equal(r.spawned.length, 1);
+    assert.equal(r.spawned.length, 3);
     const { command, args } = r.spawned[0];
     assert.equal(command, "codex");
     assert.equal(args[0], "exec");
-    assert.equal(args[1], "-p");
-    assert.equal(args[2], "dslab");
-    assert.equal(args[3], "-C");
-    assert.equal(args[4], ctx.repo);
+    assert.ok(!args.includes("dslab"));
+    assert.ok(args.includes(ctx.repo));
+    assert.ok(args.includes("danger-full-access"));
+    assert.ok(args.includes('model_reasoning_effort="low"'));
+    assert.ok(args.includes("gpt-6.2-sol"));
     assert.ok(args.includes("--skip-git-repo-check"));
     assert.ok(args.includes("--json"));
     assert.ok(args.includes("-o"));
-    assert.ok(args.includes(`default_permissions="force"`));
+    assert.ok(!args.includes(`default_permissions="force"`));
     assert.equal(args[args.length - 1], "-");
-    assert.ok(!args.includes("-s"));
+    assert.ok(args.includes("-s"));
     assert.ok(!args.includes("--sandbox"));
   } finally {
     ctx.restore();
@@ -500,7 +394,7 @@ test("events are redacted to disk and the session id is stored", async () => {
     const r = await launch(ctx, "claude", [], {
       env: { FAKE_SECRET: secret, FAKE_SESSION: "sess-fake-redact", FAKE_STDERR: "1" },
     });
-    assert.equal(r.spawned.length, 1);
+    assert.equal(r.spawned.length, 3);
     const runDir = runDirOf(ctx);
     const events = readFileSync(join(runDir, "events.jsonl"), "utf8");
     assert.ok(events.length > 0);
@@ -510,7 +404,8 @@ test("events are redacted to disk and the session id is stored", async () => {
     assert.ok(!stderrLog.includes(secret));
     assert.equal(withRegistry((reg) => reg.latestRun(ctx.id)?.sessionId), "sess-fake-redact");
     assert.ok(r.stdout.includes("[claude] init session=sess-fake-redact"));
-    assert.ok(r.stdout.includes("[claude] tool_use Bash"));
+    assert.ok(r.stdout.includes("[claude] run: echo [REDACTED]"));
+    assert.ok(!r.stdout.includes(secret));
   } finally {
     ctx.restore();
   }
@@ -529,27 +424,23 @@ function writePlan(ctx: Ctx, completed: boolean): string {
   return path;
 }
 
-test("passing isolated checks record completion for the committed revision and unchanged specification", async () => {
+test("passing independent host checks record completion for the committed revision and unchanged specification", async () => {
   const ctx = setup();
   try {
     writePlan(ctx, true);
-    let dockerArgs: string[] = [];
+    let checkedCommand = "";
     const r = await launch(ctx, "claude", [], {
       env: { FAKE_PERMISSION_DENIED: "1" },
       deps: {
-        runDocker: (args: string[]) => {
-          dockerArgs = args;
+        runCheck: (options) => {
+          checkedCommand = options.command;
           return { status: 0 };
         },
       },
     });
     assert.equal(r.code, 0);
     assert.equal(stateOf(ctx), "completed");
-    assert.ok(dockerArgs.includes("--cap-drop"));
-    assert.ok(dockerArgs.includes("no-new-privileges"));
-    assert.ok(dockerArgs.includes("force-int-" + ctx.id));
-    assert.ok(dockerArgs.includes(ctx.repo + ":/source:ro"));
-    assert.equal(dockerArgs.at(-1), "pnpm test");
+    assert.equal(checkedCommand, "pnpm test");
     const receipt = withRegistry((reg) => reg.getCompletion(ctx.id, ctx.specHash));
     assert.deepEqual(receipt?.checkIds, ["suite"]);
     assert.equal(readSpec(ctx.repo)?.hash, ctx.specHash);
@@ -570,7 +461,7 @@ test("failed independent verification starts a correction run", async () => {
     let attempts = 0;
     const run = await launch(ctx, "codex", [], {
       deps: {
-        runDocker: () => ++attempts === 1
+        runCheck: () => ++attempts === 1
           ? { status: 9, output: "node: bad option" }
           : { status: 0 },
       },
@@ -578,7 +469,7 @@ test("failed independent verification starts a correction run", async () => {
     assert.equal(run.code, 0);
     assert.equal(stateOf(ctx), "completed");
     assert.equal(run.spawned.length, 2);
-    assert.match(run.stdout, /Independent checks failed. Resuming for correction/);
+    assert.match(run.stdout, /Recoverable error or incomplete work. Resuming/);
     const runs = withRegistry((reg) => reg.listRuns(ctx.id));
     assert.deepEqual(runs.map((entry) => entry.endState).sort(), ["completed", "failed"]);
   } finally {
@@ -591,7 +482,7 @@ test("COMPLETE text or a missing plan cannot start verification", async () => {
   try {
     const run = await launch(ctx, "claude", [], {
       env: { FAKE_PROGRESS: "complete" },
-      deps: { runDocker: () => assert.fail("verification without a plan") },
+      deps: { runCheck: () => assert.fail("verification without a plan") },
     });
     assert.equal(run.code, 1);
     assert.equal(stateOf(ctx), "interrupted");
@@ -628,7 +519,7 @@ test("approved spec changed during verification invalidates completion", async (
   try {
     writePlan(ctx, true);
     const run = await launch(ctx, "claude", [], {
-      deps: { runDocker: () => {
+      deps: { runCheck: () => {
         writeFileSync(join(ctx.repo, "dream_build.md"), SPEC + "\nEdited requirements.\n");
         return { status: 0 };
       } },
@@ -747,7 +638,7 @@ test("a hot quota window refuses without --yes and proceeds with it", async () =
     assert.equal(refused.spawned.length, 0);
 
     const forced = await launch(ctx, "claude", ["--yes"], { deps });
-    assert.equal(forced.spawned.length, 1);
+    assert.equal(forced.spawned.length, 3);
   } finally {
     ctx.restore();
   }
@@ -763,7 +654,7 @@ test("an unreadable quota report only warns", async () => {
         },
       },
     });
-    assert.equal(r.spawned.length, 1);
+    assert.equal(r.spawned.length, 3);
     assert.ok(r.stderr.includes("Quota check failed"));
   } finally {
     ctx.restore();
@@ -785,46 +676,12 @@ test("a missing binary refuses with its name", async () => {
   }
 });
 
-test("a guardian gate failure kills the orchestrator and blocks the project", async () => {
-  const ctx = setup();
-  try {
-    let calls = 0;
-    const started = Date.now();
-    const r = await launch(ctx, "claude", [], {
-      env: { FAKE_SLEEP: "5000" },
-      deps: {
-        guardianIntervalMs: 25,
-        killGraceMs: 20,
-        gate: () => {
-          calls += 1;
-          return calls <= 2
-            ? { ok: true, results: [{ check: "first", ok: true, detail: "ok" }] }
-            : { ok: false, results: [{ check: "proxy.hardened", ok: false, detail: "gone" }] };
-        },
-      },
-    });
-    assert.ok(Date.now() - started < 4000, "the orchestrator should be killed promptly");
-    assert.equal(r.code, 1);
-    assert.equal(stateOf(ctx), "blocked");
-    assert.ok(calls >= 2);
-    assert.ok(r.stops >= 1);
-    assert.ok(
-      withRegistry((reg) =>
-        reg.listSecurityEvents({ projectId: ctx.id }).some((e) => e.kind === "isolation_lost"),
-      ),
-    );
-    assert.equal(withRegistry((reg) => lockHolder(reg, ctx.id)), undefined);
-  } finally {
-    ctx.restore();
-  }
-});
-
 test("legacy completion without a receipt is re-evaluated", async () => {
   const ctx = setup({ state: "completed" });
   try {
     const r = await launch(ctx, "claude", []);
     assert.equal(r.code, 1);
-    assert.equal(r.spawned.length, 1);
+    assert.equal(r.spawned.length, 3);
     assert.equal(stateOf(ctx), "interrupted");
   } finally {
     ctx.restore();

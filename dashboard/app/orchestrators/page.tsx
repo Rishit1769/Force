@@ -300,89 +300,45 @@ function RunView({ runId }: { runId: string }): React.ReactElement {
                 <LogPane lines={liveLines ?? []} maxHeight="14rem" />
               </Panel>
 
-              <Grid columns={2}>
-                <Panel
-                  title="Gate results"
-                  description="isolation gate checks for this run"
-                  {...meta}
-                  isEmpty={detail.gateResults.length === 0}
-                  empty="No gate results recorded for this run."
-                  bodyClassName="p-0"
-                >
-                  <TableWrap>
-                    <Table>
-                      <THead>
-                        <TR>
-                          <TH>Check</TH>
-                          <TH>OK</TH>
-                          <TH>Detail</TH>
-                          <TH className="text-right">At</TH>
+              <Panel
+                title="State transitions"
+                description="project state machine, newest first"
+                {...meta}
+                isEmpty={detail.transitions.length === 0}
+                empty="No state transitions recorded for this project."
+                bodyClassName="p-0"
+              >
+                <TableWrap>
+                  <Table>
+                    <THead>
+                      <TR>
+                        <TH>From</TH>
+                        <TH>To</TH>
+                        <TH>Reason</TH>
+                        <TH className="text-right">At</TH>
+                      </TR>
+                    </THead>
+                    <TBody>
+                      {detail.transitions.map((transition) => (
+                        <TR key={transition.id}>
+                          <TD>
+                            <StateBadge state={transition.fromState} />
+                          </TD>
+                          <TD>
+                            <StateBadge state={transition.toState} />
+                          </TD>
+                          <TD className="max-w-56 truncate text-2xs text-muted" title={transition.reason ?? undefined}>
+                            {transition.reason ?? "—"}
+                          </TD>
+                          <TD className="whitespace-nowrap text-right text-2xs text-muted" title={transition.at}>
+                            {ago(transition.at)}
+                          </TD>
                         </TR>
-                      </THead>
-                      <TBody>
-                        {detail.gateResults.map((gate) => (
-                          <TR key={gate.id}>
-                            <TD>
-                              <Mono>{gate.checkName}</Mono>
-                            </TD>
-                            <TD>
-                              <Badge tone={gate.ok === 1 || gate.ok === true ? "ok" : "bad"}>
-                                {gate.ok === 1 || gate.ok === true ? "pass" : "fail"}
-                              </Badge>
-                            </TD>
-                            <TD className="max-w-72 truncate text-2xs text-muted" title={gate.detail ?? undefined}>
-                              {gate.detail ?? "—"}
-                            </TD>
-                            <TD className="text-right">
-                              <Time value={gate.at} />
-                            </TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </TableWrap>
-                </Panel>
-
-                <Panel
-                  title="State transitions"
-                  description="project state machine, newest first"
-                  {...meta}
-                  isEmpty={detail.transitions.length === 0}
-                  empty="No state transitions recorded for this project."
-                  bodyClassName="p-0"
-                >
-                  <TableWrap>
-                    <Table>
-                      <THead>
-                        <TR>
-                          <TH>From</TH>
-                          <TH>To</TH>
-                          <TH>Reason</TH>
-                          <TH className="text-right">At</TH>
-                        </TR>
-                      </THead>
-                      <TBody>
-                        {detail.transitions.map((transition) => (
-                          <TR key={transition.id}>
-                            <TD>
-                              <StateBadge state={transition.fromState} />
-                            </TD>
-                            <TD>
-                              <StateBadge state={transition.toState} />
-                            </TD>
-                            <TD className="max-w-56 truncate text-2xs text-muted" title={transition.reason ?? undefined}>
-                              {transition.reason ?? "—"}
-                            </TD>
-                            <TD className="whitespace-nowrap text-right text-2xs text-muted" title={transition.at}>
-                              {ago(transition.at)}
-                            </TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </TableWrap>
-                </Panel>
-              </Grid>
+                      ))}
+                    </TBody>
+                  </Table>
+                </TableWrap>
+              </Panel>
             </Stack>
           );
         }}

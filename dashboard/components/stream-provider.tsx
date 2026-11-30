@@ -15,6 +15,21 @@ const StreamContext = createContext<StreamValue | null>(null);
 export function StreamProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const [filter, setFilter] = useState<string>("all");
   const state = useStream(filter);
+  useEffect(() => {
+    const build = document.querySelector<HTMLMetaElement>('meta[name="force-build"]')?.content;
+    if (!build) return;
+    let disposed = false;
+    const check = async (): Promise<void> => {
+      try {
+        const response = await fetch("/api/health", { cache: "no-store", redirect: "error" });
+        if (!response.ok) return;
+        const health = await response.json() as { dashboard?: { buildId?: string } };
+        if (!disposed && health.dashboard?.buildId && health.dashboard.buildId !== build) window.location.reload();
+      } catch { /* The live indicator handles temporary server unavailability. */ }
+    };
+    const timer = window.setInterval(() => { void check(); }, 5000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, []);
   const value = useMemo<StreamValue>(() => ({ state, filter, setFilter }), [state, filter]);
   return <StreamContext.Provider value={value}>{children}</StreamContext.Provider>;
 }

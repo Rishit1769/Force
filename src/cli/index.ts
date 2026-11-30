@@ -12,8 +12,8 @@ Commands:
   init        Register this repository and record dream_build.md (approval happens here)
   claude.md   Write the FORCE-managed section of CLAUDE.md
   agents.md   Write the FORCE-managed section of AGENTS.md
-  claude      Run Claude Code headless as orchestrator (isolated DeepSeek workers)
-  codex       Run Codex headless as orchestrator (isolated DeepSeek workers)
+  claude      Run Claude Code headless as orchestrator (DeepSeek workers via ds on this host)
+  codex       Run Codex headless as orchestrator (DeepSeek workers via ds on this host)
   status      Show project state
   dashboard   Open the local dashboard (http://127.0.0.1:4777)
 

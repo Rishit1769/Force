@@ -1,5 +1,7 @@
 # FORCE end-to-end report (2026-11-28)
 
+> **Retired architecture.** This report describes the Docker/gateway/proxy isolation that FORCE no longer uses. FORCE now runs workers on the host with no hard isolation; see README.md.
+
 > Historical verification for the original implementation. See [the takeover report](takeover-report.md) for current behavior and test results.
 
 The disposable repos live under `/private/tmp/claude-501/force-e2e/`, outside the FORCE repo and every real project. Each repo was given the 3-phase `wordstat` spec (`tests/live/fixtures/wordstat-spec.md`). Every spec was approved explicitly through `force init` in a pty with `APPROVE`.

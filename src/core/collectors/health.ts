@@ -1,31 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pidAlive } from "../lock.ts";
 import type { Project, Registry } from "../registry.ts";
-import { daemonOk, imageOk, inspectNetwork, inspectProxy, type ProxyInfo } from "../runtime/docker.ts";
 import { srcAvailable, type Src } from "./hermes.ts";
 
 const VERSION_TIMEOUT_MS = 5000;
-const WORKER_IMAGE = "force-worker:1";
 
 export interface BinaryVersion {
   name: string;
   version: string | null;
 }
 
-export interface GatewayView {
-  present: boolean;
-  state: string | null;
-}
-
 export interface ProjectHealth {
   id: string;
   name: string;
-  network: { exists: boolean; internal: boolean } | null;
-  proxy: ProxyInfo | null;
-  gateway: GatewayView;
+  execution: "local host";
   staleLocks: { projectId: string; pid: number; acquiredAt: string }[];
 }
 
@@ -37,7 +28,8 @@ export interface CollectorErrorView {
 
 export interface HealthData {
   versions: BinaryVersion[];
-  docker: { daemon: boolean; workerImage: boolean };
+  execution: "local host";
+  isolation: false;
   mainEnvPresent: boolean;
   forceDbSize: number | null;
   staleLocks: { projectId: string; pid: number; acquiredAt: string }[];
@@ -56,20 +48,6 @@ function versionOf(bin: string): string | null {
     return line === undefined ? null : line.slice(0, 200);
   } catch {
     return null;
-  }
-}
-
-function gatewayView(forceHome: string, projectId: string): GatewayView {
-  const file = join(forceHome, "hermes", "projects", projectId, "gateway_state.json");
-  if (!existsSync(file)) return { present: false, state: null };
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as { gateway_state?: unknown };
-    return {
-      present: true,
-      state: typeof parsed.gateway_state === "string" ? parsed.gateway_state : null,
-    };
-  } catch {
-    return { present: true, state: null };
   }
 }
 
@@ -115,9 +93,7 @@ export function systemHealth(options: {
   const projected = projects.map((project) => ({
     id: project.id,
     name: project.name,
-    network: inspectNetwork(`force-int-${project.id}`),
-    proxy: inspectProxy(project.id),
-    gateway: gatewayView(forceHome, project.id),
+    execution: "local host" as const,
     staleLocks: staleLocks(registry).filter((lock) => lock.projectId === project.id),
   }));
 
@@ -130,11 +106,12 @@ export function systemHealth(options: {
 
   return srcAvailable<HealthData>(
     {
-      versions: ["claude", "codex", "hermes", "node", "git", "docker"].map((name) => ({
+      versions: ["claude", "codex", "hermes", "node", "git"].map((name) => ({
         name,
         version: versionOf(name),
       })),
-      docker: { daemon: daemonOk(), workerImage: imageOk(WORKER_IMAGE) },
+      execution: "local host",
+      isolation: false,
       mainEnvPresent: existsSync(join(homedir(), ".hermes", ".env")),
       forceDbSize,
       staleLocks: staleLocks(registry),

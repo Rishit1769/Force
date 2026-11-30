@@ -300,8 +300,8 @@ test("project, runs, workers, git and tests endpoints serve real data", async (t
   assert.equal(blockers.available, true);
   assert.equal(blockers.data.length, 0);
 
-  const security = JSON.parse((await get(port, "/api/security")).body);
-  assert.equal(security.available, true);
+  // The Docker-era security/gate route is retired.
+  assert.equal((await get(port, "/api/security")).status, 404);
 });
 
 test("no API response ever contains a redacted secret", async (t) => {

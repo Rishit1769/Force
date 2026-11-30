@@ -7,10 +7,10 @@ import type { Registry } from "../registry.ts";
 export const PROJECT_RUNNER = "docs/review/runs/run-ds.sh";
 export const PROJECT_RUNNER_CONTENT = [
   "#!/bin/bash",
-  "# FORCE-generated worker runner v2.",
+  "# FORCE-generated worker runner v3 (local host).",
   'case "${FORCE_WORKER_RUNNER:-}" in',
   '  /*) exec /bin/bash "$FORCE_WORKER_RUNNER" "$@" ;;',
-  '  *) printf "%s\\n" "FORCE requires an active run with a verified worker launcher." >&2; exit 97 ;;',
+  '  *) printf "%s\\n" "FORCE requires an active run with a worker launcher." >&2; exit 97 ;;',
   "esac",
   "",
 ].join("\n");
@@ -32,7 +32,8 @@ export function refreshProjectRunner(repo: string, home: string, id: string, reg
     writeFileInside(repo, PROJECT_RUNNER, PROJECT_RUNNER_CONTENT, 0o755);
     return null;
   }
-  if (current !== legacyRunner(repo)) return null;
+  const v2 = PROJECT_RUNNER_CONTENT.replace("worker runner v3 (local host).", "worker runner v2.").replace("worker launcher.", "verified worker launcher.");
+  if (current !== legacyRunner(repo) && current !== v2) return null;
   const backup = join("backups", id, "run-ds.sh." + randomUUID());
   writeFileInside(home, backup, current, 0o600);
   const backupPath = join(home, backup);
@@ -45,18 +46,14 @@ function shellQuote(text: string): string {
   return "'" + text.replaceAll("'", "'\\''") + "'";
 }
 
-export function installWorkerLauncher(root: string, dir: string, env: Record<string, string>, probe: string): string {
+export function installWorkerLauncher(root: string, dir: string, env: Record<string, string>): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const launcher = join(dir, "run-worker.sh");
-  for (const [source, target] of [["run-worker.sh", launcher], ["bin/ds", join(dir, "ds")]]) {
-    copyFileSync(join(root, "runtime", source), target);
-  }
+  copyFileSync(join(root, "runtime", "run-worker.sh"), launcher);
   const hermes = env.FORCE_HERMES_BIN;
   if (!isAbsolute(hermes) || !isAbsolute(env.FORCE_DS_BIN)) throw new Error("Worker client paths must be absolute.");
-  writeFileInside(dir, "hermes", "#!/bin/bash\nexec " + shellQuote(hermes) + ' "$@"\n', 0o700);
   writeFileInside(dir, "worker.env", Object.entries(env)
     .map(([key, value]) => "export " + key + "=" + shellQuote(value)).join("\n") +
     "\nexport PATH=" + shellQuote(dir + ":" + env.FORCE_CLIENT_PATH) + "\n", 0o600);
-  writeFileInside(dir, "probe.txt", probe + "\n", 0o600);
   return launcher;
 }

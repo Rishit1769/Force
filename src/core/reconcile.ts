@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readPlan } from "./plan.ts";
 import { forceHome } from "./paths.ts";
+import { liveWorkers } from "./workers.ts";
 import { verifyCommits } from "./verification.ts";
 import type { Registry } from "./registry.ts";
 import { readFileInside, readTailInside } from "./safefs.ts";
@@ -26,9 +27,9 @@ export type RecoveryReport = {
   acPending: string[];
   plan?: { state: string; requirements: number; tasks: number };
   lastVerification?: { log: string; failed: { command: string; summary: string | null }[] };
-  activeWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session"; detail: string }[];
-  /** Same signals, but the project gateway (the only way a FORCE worker can run) is down: leftovers of an interrupted run. */
-  orphanedWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session"; detail: string }[];
+  activeWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session" | "worker_process"; detail: string }[];
+  /** Historical signals without a confirmed FORCE worker process. */
+  orphanedWorkers: { kind: "out_without_exit" | "lane_lock" | "hermes_session" | "worker_process"; detail: string }[];
   lastRun: {
     id: string;
     orchestrator: string;
@@ -337,10 +338,12 @@ export function reconcile(args: {
     }
   }
 
-  // FORCE workers can only execute through the project gateway that FORCE starts
-  // and stops. With that gateway down, the signals above are orphans, not live work.
-  const gatewayUp = projectGatewayRunning(args.hermesHome);
-  const orphanedWorkers = gatewayUp ? [] : activeWorkers.splice(0, activeWorkers.length);
+  // Historical session rows and EXIT-less files can survive termination. Only a
+  // recorded live worker process is a launch conflict in the local architecture.
+  const orphanedWorkers = activeWorkers.splice(0, activeWorkers.length);
+  for (const worker of liveWorkers(forceHome(), projectId, repo)) {
+    activeWorkers.push({ kind: "worker_process", detail: `pid ${worker.pid}: ${worker.brief}` });
+  }
 
   const failedChecks = lastRun === undefined ? [] : reg
     .prepare("SELECT command, summary FROM verifications WHERE run_id = ? AND passed = 0 ORDER BY id LIMIT 20")
@@ -412,7 +415,7 @@ export function renderRecovery(r: RecoveryReport): string {
     if (r.mismatches.length > 8) lines.push(`  - (+${r.mismatches.length - 8} more)`);
   }
   if (r.lastVerification !== undefined) {
-    lines.push("- Independent checks failed. Review " + r.lastVerification.log + " and correct the implementation or make the checks run on the isolated runtime while preserving their coverage.");
+    lines.push("- Independent checks failed. Review " + r.lastVerification.log + " and correct the implementation or make the checks run in a clean local checkout while preserving their coverage.");
     for (const check of r.lastVerification.failed) {
       lines.push("  - " + clip(check.command, 220) + " — " + clip(check.summary ?? "failed", 220));
     }
@@ -424,7 +427,7 @@ export function renderRecovery(r: RecoveryReport): string {
       (r.acPending.length > 0 ? `; pending ${listPreview(r.acPending, 20)}` : ""),
   );
   if (r.orphanedWorkers.length > 0) {
-    lines.push(`- interrupted worker leftovers (gateway was down; not running): ${r.orphanedWorkers.length} — re-check their files before reuse`);
+    lines.push(`- historical worker signals (no confirmed live process): ${r.orphanedWorkers.length} — re-check their files before reuse`);
     for (const worker of r.orphanedWorkers.slice(0, 8)) lines.push(`  - ${worker.kind}: ${clip(worker.detail, 160)}`);
   }
   if (r.activeWorkers.length > 0) {
@@ -445,18 +448,3 @@ export function renderRecovery(r: RecoveryReport): string {
   return text.slice(0, REPORT_MAX - marker.length) + marker;
 }
 
-/** True when <home>/gateway_state.json says running and its pid is alive. */
-export function projectGatewayRunning(home: string): boolean {
-  try {
-    const st = JSON.parse(readFileSync(join(home, "gateway_state.json"), "utf8")) as { pid?: number; gateway_state?: string };
-    if (st.gateway_state !== "running" || typeof st.pid !== "number") return false;
-    try {
-      process.kill(st.pid, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "EPERM";
-    }
-  } catch {
-    return false;
-  }
-}

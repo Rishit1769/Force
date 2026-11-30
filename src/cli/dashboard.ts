@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pidAlive } from "../core/lock.ts";
 import { forceHome } from "../core/paths.ts";
+import { DASHBOARD_REVISION, loadDashboardBuild } from "../server/dashboardBuild.ts";
 import { createServer } from "../server/api.ts";
 import { defaultIo, type CliIo } from "./init.ts";
 
@@ -69,7 +70,9 @@ function removePidFile(file: string): void {
 }
 
 /** GET /api/health with an explicit Host header. Resolves null on any failure. */
-function health(port: number): Promise<{ app?: unknown } | null> {
+interface Health { app?: unknown; pid?: number; dashboard?: { revision?: string; buildId?: string } }
+
+function health(port: number): Promise<Health | null> {
   return new Promise((resolve) => {
     const req = request(
       {
@@ -89,7 +92,7 @@ function health(port: number): Promise<{ app?: unknown } | null> {
         });
         res.on("end", () => {
           try {
-            const parsed = JSON.parse(body) as { app?: unknown };
+            const parsed = JSON.parse(body) as Health;
             resolve(parsed.app === "force" ? parsed : null);
           } catch {
             resolve(null);
@@ -136,7 +139,7 @@ function listen(server: ReturnType<typeof createServer>, port: number): Promise<
 }
 
 export async function cmdDashboard(args: string[], io: CliIo = defaultIo()): Promise<number> {
-  const port = parsePort(args);
+  let port = parsePort(args);
   if (port === null) {
     warn(io, "Usage: force dashboard [--port 1024-65535]");
     return 2;
@@ -146,23 +149,63 @@ export async function cmdDashboard(args: string[], io: CliIo = defaultIo()): Pro
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const pidfile = join(home, "dashboard.pid");
 
+  const expectedBuild = loadDashboardBuild(STATIC_DIR).id;
+  const current = (body: Health): boolean => body.dashboard?.revision === DASHBOARD_REVISION &&
+    body.dashboard?.buildId === expectedBuild;
   const existing = readPidFile(pidfile);
   if (existing !== null) {
     const alive = pidAlive(existing.pid);
     if (alive) {
       const body = await health(existing.port);
       if (body !== null) {
-        say(io, `FORCE dashboard already running: http://127.0.0.1:${existing.port}`);
-        openBrowser(io, existing.port);
-        return 0;
+        if (current(body)) {
+          say(io, `FORCE dashboard already running: http://127.0.0.1:${existing.port}`);
+          openBrowser(io, existing.port);
+          return 0;
+        }
+        // Only signal the pidfile owner after both HTTP and OS process identity agree.
+        // Never follow a registry, orchestrator or worker PID here.
+        const command = spawnSync("ps", ["-p", String(existing.pid), "-o", "command="], { encoding: "utf8" });
+        if (body.pid !== existing.pid || command.status !== 0 ||
+            !/(?:^|\s)\S*\/force\s+dashboard(?:\s|$)/.test(command.stdout.trim()) ||
+            readPidFile(pidfile)?.pid !== existing.pid) {
+          warn(io, "Dashboard upgrade requires restart, but its process ownership could not be verified.");
+          return 1;
+        }
+        try {
+          process.kill(existing.pid, "SIGTERM");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+            warn(io, "Dashboard could not be stopped safely.");
+            return 1;
+          }
+        }
+        const deadline = Date.now() + 5000;
+        while (await health(existing.port)) {
+          if (Date.now() >= deadline) {
+            warn(io, "Dashboard did not stop; refusing to terminate it forcibly.");
+            return 1;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        port = existing.port;
+        say(io, "Restarted the outdated dashboard server.");
+      } else {
+        warn(io, "Dashboard pidfile points to a live process that did not answer health checks; leaving it untouched.");
+        return 1;
       }
     }
-    // Dead pid, or the pid no longer serves FORCE: the file is stale.
-    removePidFile(pidfile);
+    // Remove a dead or gracefully stopped dashboard's record only if still owned.
+    if (readPidFile(pidfile)?.pid === existing.pid) removePidFile(pidfile);
   }
 
   // A FORCE server may be listening without a pidfile (e.g. FORCE_HOME changed).
-  if ((await health(port)) !== null) {
+  const listening = await health(port);
+  if (listening !== null) {
+    if (!current(listening)) {
+      warn(io, "Outdated dashboard has no verified pidfile; restart its dashboard process explicitly.");
+      return 1;
+    }
     say(io, `FORCE dashboard already running: http://127.0.0.1:${port}`);
     openBrowser(io, port);
     return 0;
@@ -175,7 +218,8 @@ export async function cmdDashboard(args: string[], io: CliIo = defaultIo()): Pro
     server.close();
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "EADDRINUSE") {
-      if ((await health(port)) !== null) {
+      const winner = await health(port);
+      if (winner !== null && current(winner)) {
         say(io, `FORCE dashboard already running: http://127.0.0.1:${port}`);
         openBrowser(io, port);
         return 0;

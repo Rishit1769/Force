@@ -1,5 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { homedir } from "node:os";
@@ -33,7 +32,7 @@ import {
   type Registry,
   type Run,
 } from "../core/registry.ts";
-import { resolveInside } from "../core/safefs.ts";
+import { BASE_CSP, DASHBOARD_REVISION, htmlPolicy, loadDashboardBuild, type DashboardBuild } from "./dashboardBuild.ts";
 import { readPlan } from "../core/plan.ts";
 import { committedHead } from "../core/verification.ts";
 import { readSpec, type Spec } from "../core/spec.ts";
@@ -45,46 +44,10 @@ const SESSION_RE = /^[A-Za-z0-9_-]{1,160}$/;
 const MAX_PATH = 512;
 const ACTIVE_WINDOW_MS = 6 * 60 * 60 * 1000;
 
-let scriptSrc = "script-src 'self'";
-
-/**
- * Next's static export inlines bootstrap scripts. Allow exactly those (sha256 of each
- * inline <script> body in the exported HTML), never 'unsafe-inline'.
- */
-export function inlineScriptHashes(staticDir: string): string[] {
-  const hashes = new Set<string>();
-  const stack = [staticDir];
-  let seen = 0;
-  while (stack.length > 0 && seen < 5000) {
-    const dir = stack.pop() as string;
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      seen += 1;
-      const full = join(dir, entry.name);
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isFile() && entry.name.endsWith(".html")) {
-        const html = readFileSync(full, "utf8");
-        for (const m of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
-          hashes.add(`'sha256-${createHash("sha256").update(m[1], "utf8").digest("base64")}'`);
-        }
-      }
-    }
-  }
-  return [...hashes].sort();
-}
-
 const SECURITY_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
-  "Content-Security-Policy":
-    "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'",
+  "Content-Security-Policy": BASE_CSP,
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
 };
@@ -268,7 +231,7 @@ function scopedWorkers(ctx: ApiContext, reg: Registry | null): ScopedWorker[] {
       });
     }
   }
-  const main = ctx.options.mainHermesHome ?? join(homedir(), ".hermes");
+  const main = ctx.options.mainHermesHome ?? process.env.HERMES_HOME ?? join(homedir(), ".hermes");
   const mainSrc = workerSessions(main);
   if (mainSrc.available) {
     for (const session of mainSrc.data) {
@@ -350,48 +313,31 @@ function projectPlan(ctx: ApiContext, reg: Registry, project: Project, spec: Spe
   return { status: completion === null ? stored.plan.state : "completed" as const, plan: stored.plan, completion, reason: null };
 }
 
-
-function staticFile(staticDir: string | undefined, pathname: string): string | null {
-  if (staticDir === undefined || staticDir === "" || !existsSync(staticDir)) return null;
-  let rel = pathname.replace(/^\/+/, "");
-  if (rel === "") rel = "index.html";
-  const hasExtension = extname(rel) !== "";
-  const candidates = hasExtension ? [rel] : [`${rel}.html`, "index.html"];
-  for (const candidate of candidates) {
-    try {
-      const full = resolveInside(staticDir, candidate);
-      if (lstatSync(full).isFile()) return full;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
 function serveStatic(
   req: IncomingMessage,
   res: ServerResponse,
-  staticDir: string | undefined,
+  build: DashboardBuild,
   pathname: string,
 ): void {
-  const file = staticFile(staticDir, pathname);
-  if (file === null) {
-    if (staticDir === undefined || staticDir === "" || !existsSync(staticDir)) {
-      send(req, res, 200, { "Content-Type": "text/html; charset=utf-8" }, BUILTIN_PAGE);
-      return;
-    }
+  if (build.files.size === 0) {
+    send(req, res, 200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": htmlPolicy(BUILTIN_PAGE) }, BUILTIN_PAGE);
+    return;
+  }
+  const rel = pathname.replace(/^\/+/, "") || "index.html";
+  const candidates = extname(rel) ? [rel] : [rel + ".html", "index.html"];
+  const file = candidates.find((path) => build.files.has(path));
+  if (file === undefined) {
     sendJson(req, res, 404, failure("not found"));
     return;
   }
-  let body: Buffer;
-  try {
-    body = readFileSync(file);
-  } catch {
-    sendJson(req, res, 404, failure("not found"));
-    return;
-  }
+  let body = build.files.get(file)!;
   const type = CONTENT_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
-  send(req, res, 200, { "Content-Type": type }, body);
+  const headers: Record<string, string> = { "Content-Type": type };
+  if (type.startsWith("text/html")) {
+    body = Buffer.from(body.toString("utf8").replace("<head>", `<head><meta name="force-build" content="${build.id}">`));
+    headers["Content-Security-Policy"] = htmlPolicy(body);
+  }
+  send(req, res, 200, headers, body);
 }
 
 interface Snapshot {
@@ -528,9 +474,7 @@ function createContext(options: ApiOptions): ApiContext {
 
 export function createServer(options: ApiOptions): Server {
   const ctx = createContext(options);
-  scriptSrc = ["script-src 'self'", ...inlineScriptHashes(options.staticDir ?? "")].join(" ");
-  SECURITY_HEADERS["Content-Security-Policy"] =
-    `default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSrc}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
+  const build = loadDashboardBuild(options.staticDir);
   const port = options.port;
   const streamIntervalMs = options.streamIntervalMs ?? 2000;
   const heartbeatMs = options.heartbeatMs ?? 15_000;
@@ -620,6 +564,7 @@ export function createServer(options: ApiOptions): Server {
         version: appVersion(),
         pid: process.pid,
         port: boundPort(),
+        dashboard: { revision: DASHBOARD_REVISION, buildId: build.id },
       });
       return;
     }
@@ -745,12 +690,6 @@ export function createServer(options: ApiOptions): Server {
                   reason, at FROM transitions WHERE project_id = ? ORDER BY at DESC, id DESC LIMIT 100`,
           [run.projectId],
         );
-        const gates = sqlRows<Record<string, unknown>>(
-          reg,
-          `SELECT id, run_id AS runId, project_id AS projectId, check_name AS checkName, ok, detail, at
-           FROM gate_results WHERE run_id = ? ORDER BY at DESC, id DESC LIMIT 100`,
-          [runId],
-        );
         const logs = guarded("runLogs", () => runLogs(ctx.forceHome, run.id, redact));
         reply(
           200,
@@ -758,7 +697,6 @@ export function createServer(options: ApiOptions): Server {
             {
               run,
               transitions,
-              gateResults: gates,
               logs,
               events: tailLines(run.eventsPath, 1_048_576).slice(-100),
             },
@@ -823,15 +761,9 @@ export function createServer(options: ApiOptions): Server {
           reply(404, failure("not found"));
           return;
         }
-        const projectHomePath = projectHome(ctx.forceHome, projectId);
-        let calls = guarded("toolCalls", () =>
-          sessionToolCalls(projectHomePath, session),
-        );
-        if (calls.available && calls.data.length === 0) {
-          const main = ctx.options.mainHermesHome ?? join(homedir(), ".hermes");
-          const fallback = guarded("toolCalls", () => sessionToolCalls(main, session));
-          if (fallback.available && fallback.data.length > 0) calls = fallback;
-        }
+        const worker = scopedWorkers(ctx, reg).find(worker => worker.projectId === projectId && worker.id === session);
+        if (!worker) { reply(404, failure("not found")); return; }
+        const calls = guarded("toolCalls", () => sessionToolCalls(worker.home, session));
         reply(200, calls);
         return;
       }
@@ -955,13 +887,14 @@ export function createServer(options: ApiOptions): Server {
     }
 
     if (segments[1] === "usage" && segments.length === 2) {
-      const homes = ctx.projects().map((project) => projectHome(ctx.forceHome, project.id));
+      const mainHome = ctx.options.mainHermesHome ?? process.env.HERMES_HOME ?? join(homedir(), ".hermes");
+      const homes = [mainHome, ...ctx.projects().map((project) => projectHome(ctx.forceHome, project.id))];
       reply(
         200,
         srcAvailable(
           {
             quota: guarded("usage", () => usageWindows()),
-            tokens: guarded("tokens", () => tokensByDay(homes)),
+            tokens: guarded("tokens", () => tokensByDay(homes, { mainHome, projectRoots: ctx.projects().map(project => project.path) })),
           },
           new Date().toISOString(),
         ),
@@ -986,28 +919,6 @@ export function createServer(options: ApiOptions): Server {
           };
         });
       reply(200, srcAvailable(blockers, new Date().toISOString()));
-      return;
-    }
-
-    if (segments[1] === "security" && segments.length === 2) {
-      const filter = projectOf(reg, url.searchParams.get("project"));
-      const events =
-        reg === null
-          ? []
-          : reg.listSecurityEvents({ projectId: filter?.id ?? null, limit: 100 });
-      const gates = sqlRows<Record<string, unknown>>(
-        reg,
-        filter === undefined
-          ? `SELECT id, run_id AS runId, project_id AS projectId, check_name AS checkName, ok, detail, at
-             FROM gate_results ORDER BY at DESC, id DESC LIMIT 100`
-          : `SELECT id, run_id AS runId, project_id AS projectId, check_name AS checkName, ok, detail, at
-             FROM gate_results WHERE project_id = ? ORDER BY at DESC, id DESC LIMIT 100`,
-        filter === undefined ? [] : [filter.id],
-      );
-      reply(
-        200,
-        srcAvailable({ events, gateResults: gates }, new Date().toISOString()),
-      );
       return;
     }
 
@@ -1062,7 +973,7 @@ export function createServer(options: ApiOptions): Server {
       handleApi(req, res, url, pathname);
       return;
     }
-    serveStatic(req, res, options.staticDir, pathname);
+    serveStatic(req, res, build, pathname);
   });
 
   server.on("close", () => {

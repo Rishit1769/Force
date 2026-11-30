@@ -146,7 +146,7 @@ export default function OverviewPage(): React.ReactElement {
                   {(usage) => <QuotaBars data={usage} />}
                 </Source>
 
-                <Source title="Health summary" description="binaries, docker, registry" source={data.health}>
+                <Source title="Health summary" description="binaries, local execution, registry" source={data.health}>
                   {(health) => {
                     const missing = health.versions.filter((item) => item.version === null);
                     return (
@@ -155,8 +155,7 @@ export default function OverviewPage(): React.ReactElement {
                           <Badge tone={missing.length === 0 ? "ok" : "warn"}>
                             {health.versions.length - missing.length}/{health.versions.length} binaries
                           </Badge>
-                          <Badge tone={health.docker.daemon ? "ok" : "bad"}>docker</Badge>
-                          <Badge tone={health.docker.workerImage ? "ok" : "bad"}>force-worker:1</Badge>
+                          <Badge tone="neutral">local host</Badge>
                           <Badge tone={health.mainEnvPresent ? "ok" : "warn"}>.env</Badge>
                           {health.staleLocks.length > 0 ? (
                             <Badge tone="bad">{health.staleLocks.length} stale locks</Badge>
@@ -170,26 +169,11 @@ export default function OverviewPage(): React.ReactElement {
                         </div>
                         <ul className="flex flex-col gap-0.5 text-2xs text-muted">
                           {health.projects.length === 0 ? (
-                            <li>No isolated project runtimes.</li>
+                            <li>No registered projects.</li>
                           ) : (
                             health.projects.map((project) => (
                               <li key={project.id} className="truncate">
-                                {project.name}: net{" "}
-                                {project.network === null
-                                  ? "—"
-                                  : project.network.exists
-                                    ? project.network.internal
-                                      ? "internal"
-                                      : "open"
-                                    : "missing"}{" "}
-                                · proxy{" "}
-                                {project.proxy === null
-                                  ? "—"
-                                  : project.proxy.running
-                                    ? project.proxy.readOnly
-                                      ? "read-only"
-                                      : "writable"
-                                    : "down"}
+                                {project.name}: {project.execution}
                               </li>
                             ))
                           )}
