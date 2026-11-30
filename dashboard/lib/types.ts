@@ -348,6 +348,94 @@ export interface Snapshot {
   runningRuns: { id: string; projectId: string; startedAt: string }[];
   activeWorkerCount: number;
   latestEvents: { runId: string; lines: string[] }[];
+  /** Live agent activity for projects with an open run. Absent on older servers. */
+  activity?: ProjectActivity[];
+}
+
+// ---- live agent activity (src/server/activity.ts) ----------------------------
+export type ActivityKind =
+  | "planning" | "reading_spec" | "inspecting" | "writing_brief" | "implementing" | "editing"
+  | "testing" | "reviewing" | "waiting_worker" | "correcting" | "committing" | "retrying"
+  | "message" | "awaiting_verification" | "failed" | "completed" | "blocked" | "idle" | "unknown";
+
+export interface AgentAction {
+  kind: ActivityKind;
+  text: string;
+  files: string[];
+  status: "running" | "ok" | "failed" | null;
+  at: string | null;
+  launchedBrief?: string;
+}
+
+export type Liveness = "active" | "waiting" | "idle" | "stalled" | "disconnected" | "finished";
+export type StageName = "assigned" | "investigation" | "implementation" | "testing" | "review" | "commit" | "completed";
+export interface AgentStage { name: StageName; done: boolean; evidence: string | null }
+export interface AgentTokens {
+  input: number | null; output: number | null; cacheRead: number | null;
+  reasoning: number | null; modelCalls: number | null; toolCalls: number | null;
+}
+export interface AgentVerification { command: string; passed: boolean; exitCode: number | null; summary: string | null; at: string }
+
+export interface AgentView {
+  id: string;
+  role: "orchestrator" | "worker";
+  name: string;
+  model: string | null;
+  provider: string | null;
+  effort: string | null;
+  effortSource: "configured" | "reported";
+  projectId: string;
+  projectName: string;
+  parentId: string | null;
+  childIds: string[];
+  phase: { id: string; description: string } | null;
+  task: { id: string; description: string; state: string; via: string } | null;
+  runningTasks: { id: string; description: string }[];
+  objective: string | null;
+  state: ActivityKind;
+  stateLabel: string;
+  current: AgentAction | null;
+  lastCompleted: AgentAction | null;
+  next: string | null;
+  files: string[];
+  startedAt: string | null;
+  lastEventAt: string | null;
+  liveness: Liveness;
+  status: string;
+  tokens: AgentTokens | null;
+  history: AgentAction[];
+  stages: AgentStage[] | null;
+  exitCode: number | null;
+  report: string | null;
+  sessionId: string | null;
+  brief: string | null;
+  output: string | null;
+  verification: AgentVerification[];
+}
+
+export interface ProjectActivity {
+  id: string;
+  name: string;
+  path: string;
+  state: string;
+  blockReason: string | null;
+  plan: {
+    state: string;
+    phases: { id: string; description: string; state: string; tasks: { id: string; description: string; state: string; commits: number }[] }[];
+    currentPhase: { id: string; description: string } | null;
+    tasksVerified: number;
+    tasksTotal: number;
+    requirementsCovered: number;
+    requirementsTotal: number;
+    blockers: string[];
+    ambiguities: string[];
+  } | null;
+  planIssue: string | null;
+  orchestrator: AgentView | null;
+  workers: AgentView[];
+  commits: { hash: string; date: string; subject: string }[];
+  verifications: AgentVerification[];
+  run: { id: string; orchestrator: string; startedAt: string; endedAt: string | null; endState: string | null; promptKind: string; prevRunId: string | null } | null;
 }
 
 export interface HealthPayload {

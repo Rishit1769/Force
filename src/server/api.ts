@@ -34,6 +34,7 @@ import {
 } from "../core/registry.ts";
 import { BASE_CSP, DASHBOARD_REVISION, htmlPolicy, loadDashboardBuild, type DashboardBuild } from "./dashboardBuild.ts";
 import { readPlan } from "../core/plan.ts";
+import { buildActivity, type ProjectActivity } from "./activity.ts";
 import { committedHead } from "../core/verification.ts";
 import { readSpec, type Spec } from "../core/spec.ts";
 
@@ -310,6 +311,32 @@ interface Snapshot {
   runningRuns: { id: string; projectId: string; startedAt: string }[];
   activeWorkerCount: number;
   latestEvents: { runId: string; lines: string[] }[];
+  /** Live agent activity for projects with an open run (see src/server/activity.ts). */
+  activity: ProjectActivity[];
+}
+
+const ACTIVITY_CACHE_MS = 3000;
+const activityCache = new Map<string, { at: number; data: ProjectActivity[] }>();
+
+function hermesHomeOf(ctx: ApiContext): string {
+  return ctx.options.mainHermesHome ?? process.env.HERMES_HOME ?? join(homedir(), ".hermes");
+}
+
+/** Activity for the given projects, cached briefly so stream ticks stay cheap. */
+function activityFor(ctx: ApiContext, reg: Registry | null, projects: Project[]): ProjectActivity[] {
+  if (reg === null || projects.length === 0) return [];
+  const key = projects.map((project) => project.id).join(",");
+  const now = Date.now();
+  const hit = activityCache.get(key);
+  if (hit !== undefined && now - hit.at < ACTIVITY_CACHE_MS) return hit.data;
+  let data: ProjectActivity[] = [];
+  try {
+    data = buildActivity(reg, projects, { forceHome: ctx.forceHome, hermesHome: hermesHomeOf(ctx), redact: ctx.redactor() });
+  } catch (error) {
+    process.stderr.write(`activity build failed: ${message(error)}\n`);
+  }
+  activityCache.set(key, { at: now, data });
+  return data;
 }
 
 function buildSnapshot(ctx: ApiContext, filter: string): Snapshot {
@@ -349,6 +376,7 @@ function buildSnapshot(ctx: ApiContext, filter: string): Snapshot {
     })),
     activeWorkerCount: workers,
     latestEvents,
+    activity: activityFor(ctx, reg, projects.filter((project) => runningRuns.some((run) => run.projectId === project.id))),
   };
 }
 
@@ -534,6 +562,13 @@ export function createServer(options: ApiOptions): Server {
 
     if (segments[1] === "stream" && segments.length === 2) {
       handleStream(req, res, url);
+      return;
+    }
+
+    if (segments[1] === "activity" && segments.length === 2) {
+      const filter = projectOf(reg, url.searchParams.get("project"));
+      const scoped = filter === undefined ? ctx.projects() : [filter];
+      reply(200, srcAvailable(activityFor(ctx, reg, scoped), new Date().toISOString()));
       return;
     }
 

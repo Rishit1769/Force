@@ -7,6 +7,7 @@ import { Mono, Panel, Source, SourceMeta, Time } from "@/components/source";
 import { StateBadge } from "@/components/state";
 import { ProjectPicker } from "@/components/project-picker";
 import { Timeline, type TimelineRow } from "@/components/timeline";
+import { WorkerCards } from "@/components/agents";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from "@/components/ui/table";
@@ -50,6 +51,9 @@ export default function WorkersPage(): React.ReactElement {
         subtitle="DeepSeek sessions whose cwd is inside a registered repo · /api/workers"
         actions={<SourceMeta at={meta.at} stale={meta.stale} />}
       />
+      <div className="mb-3">
+        <WorkerCards projectId={projectId} />
+      </div>
       <Stack>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <ProjectPicker param="project" value={projectId} placeholder="All projects" label="Project filter" />

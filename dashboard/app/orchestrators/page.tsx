@@ -9,6 +9,7 @@ import { Kv, Mono, Panel, Source, SourceMeta, SrcGate, Time } from "@/components
 import { ExitBadge, StateBadge } from "@/components/state";
 import { ProjectPicker } from "@/components/project-picker";
 import { LogPane } from "@/components/log-pane";
+import { OrchestratorCards } from "@/components/agents";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
@@ -360,6 +361,7 @@ export default function OrchestratorsPage(): React.ReactElement {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ProjectPicker param="project" value={projectId} label="Project filter" placeholder="All projects" />
       </div>
+      <OrchestratorCards projectId={projectId} />
       <RunList projectId={projectId} />
     </div>
   );

@@ -1,6 +1,7 @@
 "use client";
 
 import { useApi, orUnavailable } from "@/lib/api";
+import { ProjectActivityPanel, useActivity, useNow } from "@/components/agents";
 import { Grid, PageHeader, Stat, Stack } from "@/components/page";
 import { Mono, Panel, Source, SourceMeta, SrcGate, Time } from "@/components/source";
 import { StateBadge } from "@/components/state";
@@ -23,6 +24,9 @@ function worstWindow(windows: UsageWindow[]): number | null {
 
 export default function OverviewPage(): React.ReactElement {
   const state = useApi<Src<OverviewPayload>>("/api/overview", 5000);
+  const activity = useActivity();
+  const now = useNow();
+  const liveProjects = activity.projects.filter((project) => project.run !== null && project.run.endedAt === null);
   const src = orUnavailable(state);
   const meta: { at: string | null; stale: boolean | undefined } =
     src !== null && src.available ? { at: src.at, stale: src.stale } : { at: null, stale: undefined };
@@ -66,6 +70,24 @@ export default function OverviewPage(): React.ReactElement {
                   tone={worst === null ? undefined : worst >= 90 ? "bad" : worst > 70 ? "warn" : "ok"}
                 />
               </Grid>
+
+              <section aria-label="Live agent activity" className="space-y-3">
+                <h2 className="text-xs font-semibold text-fg">
+                  Live agent activity{" "}
+                  <span className="font-normal text-muted">· orchestrators and DeepSeek workers, from recorded events only</span>
+                </h2>
+                {liveProjects.length === 0 ? (
+                  <Panel title="No running project" description="Agent cards appear here while a force claude / force codex run is open.">
+                    {activity.projects.filter((project) => project.run !== null).slice(0, 1).map((project) => (
+                      <p key={project.id} className="text-2xs text-muted">
+                        Latest: {project.name} · run {project.run?.id} ended {project.run?.endState ?? "unknown"}. See Orchestrators for history.
+                      </p>
+                    ))}
+                  </Panel>
+                ) : (
+                  liveProjects.map((project) => <ProjectActivityPanel key={project.id} project={project} now={now} />)
+                )}
+              </section>
 
               <Grid columns={3}>
                 <Panel

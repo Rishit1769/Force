@@ -302,6 +302,13 @@ test("project, runs, workers, git and tests endpoints serve real data", async (t
   assert.equal(blockers.available, true);
   assert.equal(blockers.data.length, 0);
 
+  const activity = JSON.parse((await get(port, `/api/activity?project=${fixture.id}`)).body);
+  assert.equal(activity.available, true);
+  assert.equal(activity.data.length, 1);
+  assert.equal(activity.data[0].id, fixture.id);
+  assert.equal(activity.data[0].orchestrator.role, "orchestrator");
+  assert.equal(JSON.stringify(activity).includes(SECRET), false);
+
   // The Docker-era security/gate route is retired.
   assert.equal((await get(port, "/api/security")).status, 404);
 });
