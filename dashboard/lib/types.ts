@@ -410,6 +410,8 @@ export interface AgentView {
   sessionId: string | null;
   brief: string | null;
   output: string | null;
+  evidence?: { launches: AgentAction[]; resultAt: string | null };
+  endedAt?: string | null;
   verification: AgentVerification[];
 }
 
@@ -421,7 +423,7 @@ export interface ProjectActivity {
   blockReason: string | null;
   plan: {
     state: string;
-    phases: { id: string; description: string; state: string; tasks: { id: string; description: string; state: string; commits: number }[] }[];
+    phases: { id: string; description: string; state: string; dependsOn: string[]; tasks: { id: string; description: string; state: string; commits: number }[] }[];
     currentPhase: { id: string; description: string } | null;
     tasksVerified: number;
     tasksTotal: number;

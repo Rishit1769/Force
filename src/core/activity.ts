@@ -256,6 +256,7 @@ export function orchestratorTrace(lines: string[], repo: string | null): Orchest
     try { event = JSON.parse(line); } catch { continue; }
     if (!isRecord(event)) continue;
     const type = str(event.type) ?? "";
+    const at = epochIso(event.timestamp ?? event.at);
     // ---- Codex
     if ((type === "item.started" || type === "item.completed" || type === "item.updated") && isRecord(event.item)) {
       const item = event.item;
@@ -263,6 +264,7 @@ export function orchestratorTrace(lines: string[], repo: string | null): Orchest
       const id = str(item.id) ?? "";
       if (itemType === "command_execution") {
         const action = classifyCommand(str(item.command) ?? "", repo);
+        action.at = open.has(id) ? (actions[open.get(id)!].at ?? at) : at;
         const exit = num(item.exit_code);
         action.status = type === "item.completed" ? (exit === 0 ? "ok" : "failed") : "running";
         if (open.has(id)) actions[open.get(id) as number] = action;
@@ -303,6 +305,7 @@ export function orchestratorTrace(lines: string[], repo: string | null): Orchest
           if (name === "TodoWrite") next = nextFromTodos(input.todos) ?? next;
           const action = toolAction(name, input, repo);
           action.status = "running";
+          action.at = at;
           const id = str(block.id);
           if (id !== null) open.set(id, actions.length);
           actions.push(action);

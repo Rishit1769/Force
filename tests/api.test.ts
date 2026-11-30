@@ -445,3 +445,35 @@ test("collector failures are reported as available:false, not fabricated", async
   const runs = JSON.parse((await get(port, `/api/projects/${fixture.id}/runs`)).body);
   assert.equal(runs.available, false);
 });
+
+test("command centre resolves new projects and enforces project ownership of run history and metrics", async (t) => {
+  const fixture = setup(t);
+  const otherPath = join(fixture.root, "other");
+  mkdirSync(otherPath);
+  const otherId = projectId(otherPath);
+  const reg = openRegistry(join(fixture.forceHome, "force.db"));
+  reg.upsertProject({ id: otherId, name: "Other project", path: otherPath, state: "ready" });
+  reg.close();
+  const { server, port } = await start(fixture);
+  try {
+    const path = "/api/projects/" + fixture.id + "/command";
+    const command = await get(port, path + "?run=" + RUN_ID);
+    assert.equal(command.status, 200);
+    const view = JSON.parse(command.body).data;
+    assert.equal(view.activity.id, fixture.id);
+    assert.equal(view.activity.orchestrator.name, "Claude Code orchestrator");
+    assert.equal(view.runs.length, 1);
+    assert.equal(view.resources, null);
+    assert.doesNotMatch(command.body, new RegExp(SECRET));
+    const other = "/api/projects/" + otherId + "/command";
+    const beforeRun = await get(port, other);
+    assert.equal(JSON.parse(beforeRun.body).data.activity.orchestrator, null);
+    assert.equal((await get(port, other + "?run=" + RUN_ID)).status, 404);
+    assert.equal((await get(port, "/api/metrics/usage?project=ffffffffffff")).status, 404);
+    const usage = JSON.parse((await get(port, "/api/metrics/usage?project=" + otherId)).body).data;
+    assert.equal(usage.quota, null);
+    assert.deepEqual(usage.sessions, []);
+  } finally {
+    await stop(server);
+  }
+});

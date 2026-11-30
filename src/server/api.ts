@@ -25,6 +25,7 @@ import {
   tasks,
 } from "../core/collectors/progress.ts";
 import { tokensByDay, usageWindows } from "../core/collectors/usage.ts";
+import { liveWorkers } from "../core/workers.ts";
 import { lockHolder } from "../core/lock.ts";
 import { redactJson } from "../core/redact.ts";
 import {
@@ -331,7 +332,7 @@ function hermesHomeOf(ctx: ApiContext): string {
 /** Activity for the given projects, cached briefly so stream ticks stay cheap. */
 function activityFor(ctx: ApiContext, reg: Registry | null, projects: Project[]): ProjectActivity[] {
   if (reg === null || projects.length === 0) return [];
-  const key = projects.map((project) => project.id).join(",");
+  const key = ctx.forceHome + "\0" + hermesHomeOf(ctx) + "\0" + projects.map((project) => project.id).join(",");
   const now = Date.now();
   const hit = activityCache.get(key);
   if (hit !== undefined && now - hit.at < ACTIVITY_CACHE_MS) return hit.data;
@@ -341,6 +342,7 @@ function activityFor(ctx: ApiContext, reg: Registry | null, projects: Project[])
   } catch (error) {
     process.stderr.write(`activity build failed: ${message(error)}\n`);
   }
+  if (activityCache.size >= 64) activityCache.delete(activityCache.keys().next().value!);
   activityCache.set(key, { at: now, data });
   return data;
 }
@@ -365,7 +367,7 @@ function computeMetrics(ctx: ApiContext, reg: Registry | null, name: string, pro
       const records = allRecords.filter((r) => (source === null || r.source === source) && (kind === null || r.kind === kind)
         && (model === null || r.model === model) && (provider === null || r.provider === provider));
       const win = windowOf(range, earliestOf(allRecords));
-      const tele = telemetrySeries(telemetryFile, win);
+      const tele = projectId === null ? telemetrySeries(telemetryFile, win) : null;
       return {
         ...usageMetrics(records, win),
         facets: {
@@ -373,8 +375,8 @@ function computeMetrics(ctx: ApiContext, reg: Registry | null, name: string, pro
           providers: [...new Set(allRecords.map((r) => r.provider).filter((m): m is string => m !== null))].sort(),
         },
         concurrency: concurrency(records, win),
-        quota: tele.available ? { series: tele.quota, latest: tele.quotaLatest, collectorStartedAt: tele.collectorStartedAt } : null,
-        quotaNow: guarded("usage", () => usageWindows()),
+        quota: tele?.available ? { series: tele.quota, latest: tele.quotaLatest, collectorStartedAt: tele.collectorStartedAt } : null,
+        quotaNow: projectId === null ? guarded("usage", () => usageWindows()) : srcMissing("Subscription quota is account-wide."),
       };
     }
     case "system": {
@@ -459,7 +461,7 @@ function buildSnapshot(ctx: ApiContext, filter: string): Snapshot {
     `SELECT id, project_id AS projectId, started_at AS startedAt, events_path AS eventsPath
      FROM runs WHERE ended_at IS NULL ORDER BY started_at DESC`,
   ).filter((run) => filter === "all" || run.projectId === filter);
-  const workers = activeWorkerCount(scopedWorkers(ctx, reg));
+  const workers = activeWorkerCount(scopedWorkers(ctx, reg).filter(worker => filter === "all" || worker.projectId === filter));
   const redact = ctx.redactor();
   const latestEvents = runningRuns.slice(0, 10).map((run) => ({
     runId: run.id,
@@ -673,9 +675,14 @@ export function createServer(options: ApiOptions): Server {
     if (segments[1] === "metrics" && segments.length === 3) {
       const name = segments[2];
       const filter = projectOf(reg, url.searchParams.get("project"));
+      const requestedProject = url.searchParams.get("project");
+      if (requestedProject && requestedProject !== "all" && filter === undefined) {
+        reply(404, failure("not found"));
+        return;
+      }
       const scoped = filter === undefined ? ctx.projects() : [filter];
       const range = url.searchParams.get("range");
-      const key = `${name}|${range}|${filter?.id ?? "all"}|${["q", "level", "source", "kind", "model", "provider"].map((k) => url.searchParams.get(k) ?? "").join("|")}`;
+      const key = `${ctx.forceHome}|${hermesHomeOf(ctx)}|${name}|${range}|${filter?.id ?? "all"}|${["q", "level", "source", "kind", "model", "provider"].map((k) => url.searchParams.get(k) ?? "").join("|")}`;
       const hit = metricsCache.get(key);
       if (hit !== undefined && Date.now() - hit.at < METRICS_CACHE_MS) {
         reply(200, hit.body);
@@ -783,6 +790,44 @@ export function createServer(options: ApiOptions): Server {
             new Date().toISOString(),
           ),
         );
+        return;
+      }
+      if (segments[3] === "command" && segments.length === 4) {
+        const runId = url.searchParams.get("run");
+        const selected = runId === null ? undefined : reg!.getRun(runId);
+        if (runId !== null && (!RUN_ID_RE.test(runId) || selected?.projectId !== id)) {
+          reply(404, failure("not found"));
+          return;
+        }
+        const spec = readSpec(project.path);
+        const implementation = projectPlan(ctx, reg!, project, spec);
+        const runs = reg!.listRuns(id, 30).map(({ id, orchestrator, model, startedAt, endedAt, endState }) =>
+          ({ id, orchestrator, model, startedAt, endedAt, endState }));
+        const activity = selected === undefined ? activityFor(ctx, reg, [project])[0] :
+          buildActivity(reg!, [project], { forceHome: ctx.forceHome, hermesHome: hermesHomeOf(ctx), redact, run: selected })[0];
+        const pids = liveWorkers(ctx.forceHome, id, project.path).map(worker => worker.pid);
+        let resources: { processes: number; cpuPercent: number; rssBytes: number } | null = null;
+        if (pids.length > 0 && selected === undefined) {
+          try {
+            const rows = execFileSync("ps", ["-p", pids.join(","), "-o", "pcpu=,rss="],
+              { encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"] })
+              .trim().split("\n").map(line => line.trim().split(/\s+/).map(Number))
+              .filter(row => row.length === 2 && row.every(Number.isFinite));
+            if (rows.length) resources = { processes: rows.length,
+              cpuPercent: rows.reduce((sum, row) => sum + row[0], 0),
+              rssBytes: rows.reduce((sum, row) => sum + row[1] * 1024, 0) };
+          } catch { /* Processes can exit after enumeration. */ }
+        }
+        reply(200, srcAvailable({
+          activity: activity ?? null, runs, resources,
+          requirements: implementation.plan?.requirements.map(requirement => ({
+            id: requirement.id, description: requirement.description, source: requirement.source,
+            conditions: implementation.plan!.conditions.filter(condition => condition.requirementIds.some(value => value.toUpperCase() === requirement.id.toUpperCase()))
+              .map(condition => ({ id: condition.id, checks: condition.checkIds })),
+            verified: implementation.completion !== null,
+          })) ?? [],
+          receipt: implementation.completion,
+        }, new Date().toISOString()));
         return;
       }
       if (segments[3] === "runs" && segments.length === 4) {

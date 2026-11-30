@@ -11,6 +11,7 @@ const OUT = join(ROOT, "dashboard", "out");
 const PAGES = [
   "index",
   "projects",
+  "projects/command",
   "orchestrators",
   "workers",
   "lanes",
@@ -29,7 +30,7 @@ test("dashboard static export: one html file per page", (t) => {
     return;
   }
 
-  assert.equal(PAGES.length, 12, "dashboard is a 12-page UI");
+  assert.equal(PAGES.length, 13, "dashboard is a 13-page UI");
 
   const missing: string[] = [];
   const tiny: string[] = [];

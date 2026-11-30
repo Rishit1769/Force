@@ -63,3 +63,17 @@ FORCE records completion for the verified commit and plan hash. The dashboard an
 ## Known limitations
 - No hard filesystem or network isolation (see *Execution model and its limits*).
 - Claude Code does not report the applied effort level; `--effort low` is passed but not observable.
+
+## Project Command Centre
+
+Click any project name on the dashboard’s Projects page. Its bookmarkable route
+is `/projects/command?id=<project-id>`. The live graph uses the existing FORCE
+event stream. The run selector opens historical sessions, including failed and
+interrupted runs when recorded. Click an agent or an edge to inspect its evidence.
+
+Solid arrows connect recorded launcher actions and worker results through the
+orchestrator. Dashed lines show phase dependencies or shared observed files.
+Local tool activity appears on the agent and in the feed. Older records may
+lack an event timestamp or a link between a session and a task. The graph leaves
+those details unreported. Resource samples cover attributable live worker
+launcher processes. Project token charts omit account subscription quotas.

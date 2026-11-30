@@ -248,7 +248,7 @@ function ActionLine({ action, now }: { action: AgentAction; now: number }): Reac
   );
 }
 
-function AgentDetails({ agent, now }: { agent: AgentView; now: number }): React.ReactElement {
+export function AgentDetails({ agent, now }: { agent: AgentView; now: number }): React.ReactElement {
   const done = agent.history.filter((action) => action.status === "ok" || action.status === "failed");
   const pending = agent.history.filter((action) => action.status === "running");
   return (
@@ -320,13 +320,13 @@ function AgentDetails({ agent, now }: { agent: AgentView; now: number }): React.
 export function ProjectTimeline({ project, now }: { project: ProjectActivity; now: number }): React.ReactElement | null {
   const items: TimelineItem[] = [];
   const o = project.orchestrator;
-  if (o?.startedAt) items.push({ id: o.id, lane: "orchestrator", label: o.name, start: Date.parse(o.startedAt), end: o.liveness === "finished" || o.liveness === "disconnected" ? (o.lastEventAt ? Date.parse(o.lastEventAt) : null) : null, tone: "indigo" });
+  if (o?.startedAt) items.push({ id: o.id, lane: "orchestrator", label: o.name, start: Date.parse(o.startedAt), end: o.liveness === "finished" || o.liveness === "disconnected" ? (o.endedAt || o.lastEventAt ? Date.parse((o.endedAt ?? o.lastEventAt)!) : Date.parse(o.startedAt)) : null, tone: "indigo" });
   for (const w of project.workers) {
     if (w.startedAt === null) continue;
     const ended = !isLive(w);
     items.push({
       id: w.id, lane: w.name.replace("DeepSeek worker · ", ""), label: `${w.name} · ${w.stateLabel}`,
-      start: Date.parse(w.startedAt), end: ended ? (w.lastEventAt ? Date.parse(w.lastEventAt) : Date.parse(w.startedAt)) : null,
+      start: Date.parse(w.startedAt), end: ended ? (w.endedAt || w.lastEventAt ? Date.parse((w.endedAt ?? w.lastEventAt)!) : Date.parse(w.startedAt)) : null,
       tone: w.state === "failed" ? "bad" : w.liveness === "disconnected" ? "warn" : w.state === "completed" ? "ok" : ended ? "idle" : "cyan",
       detail: w.task?.id,
     });

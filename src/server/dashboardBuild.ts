@@ -71,6 +71,9 @@ export function loadDashboardBuild(directory: string | undefined): DashboardBuil
 const here = dirname(fileURLToPath(import.meta.url));
 export const DASHBOARD_REVISION = createHash("sha256")
   .update(readFileSync(join(here, "api.ts")))
+  .update(readFileSync(join(here, "activity.ts")))
+  .update(readFileSync(join(here, "metrics.ts")))
+  .update(readFileSync(join(here, "..", "core", "activity.ts")))
   .update(readFileSync(join(here, "dashboardBuild.ts")))
   .update(readFileSync(join(here, "..", "cli", "dashboard.ts")))
   .digest("hex");

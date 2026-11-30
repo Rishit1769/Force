@@ -1,3 +1,4 @@
+import { agentStatus, interactions, relationships } from "../dashboard/lib/network.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -221,6 +222,35 @@ test("buildActivity assembles parallel, finished, failed and interrupted agents 
 
   assert.equal(byName.d.liveness, "disconnected", "no live process and no EXIT marker");
   assert.equal(byName.d.sessionId, null);
+
+  const graph = interactions(activity);
+  const messages = graph.filter(event => event.target !== null);
+  assert.ok(messages.length > 0);
+  assert.ok(messages.every(event => event.source === activity.orchestrator?.id || event.target === activity.orchestrator?.id));
+  assert.ok(messages.some(event => event.kind === "delegation" && event.target === byName.c.id));
+  assert.ok(messages.some(event => event.kind === "result" && event.source === byName.a.id));
+  assert.ok(messages.some(event => event.kind === "failure" && event.source === byName.b.id));
+  assert.ok(!messages.some(event => event.kind === "result" && event.source === byName.d.id));
+  assert.equal(agentStatus(byName.a), "completed");
+  assert.equal(agentStatus(byName.b), "failed");
+  assert.equal(agentStatus(byName.c), "active");
+  assert.equal(agentStatus(byName.d), "interrupted");
+  // An additional live record is shown without gifting the new worker a communication edge.
+  const fifth = { ...liveRecord, pid: 1235, brief: join(repo, "docs/review/briefs/e.md") };
+  const [expanded] = buildActivity(reg, [project], {
+    forceHome, hermesHome: hermes, redact: s => s, liveWorkers: () => [liveRecord, fifth], pidAlive: () => true,
+  });
+  const added = expanded.workers.find(worker => worker.id.endsWith(":e"))!;
+  assert.equal(agentStatus(added), "active");
+  assert.equal(expanded.workers.filter(worker => agentStatus(worker) === "active").length, 2);
+  assert.ok(!interactions(expanded).some(event => event.target === added.id));
+
+  const p1 = { id: "P1", description: "First", state: "verified", dependsOn: [], tasks: [] };
+  const p2 = { ...p1, id: "P2", dependsOn: ["P1"] };
+  const phased = { ...activity, plan: { state: "active", phases: [p1, p2], currentPhase: null,
+    tasksVerified: 0, tasksTotal: 0, requirementsCovered: 0, requirementsTotal: 0, blockers: [], ambiguities: [] } };
+  const context = relationships(phased, [{ ...byName.a, phase: p1, files: ["shared"] }, { ...byName.c, phase: p2, files: ["shared"] }]);
+  assert.deepEqual(context.map(edge => edge.reason), ["P2 depends on P1 in the current plan", "Shared observed files: shared"]);
 
   const orch = activity.orchestrator!;
   assert.equal(orch.liveness === "active" || orch.liveness === "waiting", true);

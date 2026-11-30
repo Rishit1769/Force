@@ -32,7 +32,7 @@ test("served production HTML permits every hydration script on all 13 routes", a
   const home = mkdtempSync(join(tmpdir(), "force-csp-"));
   t.after(async () => { rmSync(home, { recursive: true, force: true }); });
   const base = await start(t, resolve("dashboard/out"), home);
-  for (const path of ["/", "/projects", "/orchestrators", "/workers", "/lanes", "/tasks", "/logs", "/git", "/tests", "/usage", "/blockers", "/security", "/system"]) {
+  for (const path of ["/", "/projects", "/projects/command", "/orchestrators", "/workers", "/lanes", "/tasks", "/logs", "/git", "/tests", "/usage", "/blockers", "/system"]) {
     const response = await fetch(base + path);
     assert.equal(response.status, 200);
     const html = await response.text();

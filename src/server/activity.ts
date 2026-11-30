@@ -3,7 +3,7 @@
  * See src/core/activity.ts for the classification and evidence rules.
  */
 import { execFileSync } from "node:child_process";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 
 import {
   ACTIVITY_LABEL,
@@ -20,7 +20,6 @@ import {
   mtimeIso,
   orchestratorTrace,
   promptContainsBrief,
-  readText,
   stagesFor,
 } from "../core/activity.ts";
 import { tailLines } from "../core/collectors/logs.ts";
@@ -28,6 +27,7 @@ import { runOuts } from "../core/collectors/progress.ts";
 import { pidAlive } from "../core/lock.ts";
 import { readPlan, type ImplementationPlan } from "../core/plan.ts";
 import type { Project, Registry, Run } from "../core/registry.ts";
+import { readTailInside, readFileInside } from "../core/safefs.ts";
 import { readSpec } from "../core/spec.ts";
 import { liveWorkers, type WorkerProcess } from "../core/workers.ts";
 
@@ -66,6 +66,8 @@ export interface AgentView {
   sessionId: string | null;
   brief: string | null;
   output: string | null;
+  evidence?: { launches: Action[]; resultAt: string | null };
+  endedAt?: string | null;
   verification: { command: string; passed: boolean; exitCode: number | null; summary: string | null; at: string }[];
 }
 
@@ -77,7 +79,7 @@ export interface ProjectActivity {
   blockReason: string | null;
   plan: {
     state: string;
-    phases: { id: string; description: string; state: string; tasks: { id: string; description: string; state: string; commits: number }[] }[];
+    phases: { id: string; description: string; state: string; dependsOn: string[]; tasks: { id: string; description: string; state: string; commits: number }[] }[];
     currentPhase: { id: string; description: string } | null;
     tasksVerified: number;
     tasksTotal: number;
@@ -99,6 +101,7 @@ export interface ActivityOptions {
   hermesHome: string;
   redact: (text: string) => string;
   nowMs?: number;
+  run?: Run;
   /** Seams for tests. */
   liveWorkers?: (home: string, id: string, repo: string) => WorkerProcess[];
   pidAlive?: (pid: number) => boolean;
@@ -163,7 +166,7 @@ function buildProject(
   findLive: (home: string, id: string, repo: string) => WorkerProcess[],
 ): ProjectActivity {
   const redact = options.redact;
-  const run: Run | undefined = reg.latestRun(project.id);
+  const run = options.run ?? reg.latestRun(project.id);
 
   // ---- plan
   let spec = null;
@@ -187,7 +190,7 @@ function buildProject(
     planView = {
       state: plan.state,
       phases: plan.phases.map((phase) => ({
-        id: phase.id, description: phase.description, state: phase.state,
+        id: phase.id, description: phase.description, state: phase.state, dependsOn: phase.dependsOn,
         tasks: phase.tasks.map((task) => ({ id: task.id, description: task.description, state: task.state, commits: task.commits.length })),
       })),
       currentPhase: currentPhase === null ? null : { id: currentPhase.id, description: currentPhase.description },
@@ -207,7 +210,8 @@ function buildProject(
   ).all(project.id) as { command: string; passed: number; exitCode: number | null; summary: string | null; at: string }[])
     .map((row) => ({ command: redact(row.command), passed: row.passed === 1, exitCode: row.exitCode, summary: row.summary === null ? null : redact(row.summary), at: row.at }));
   const recent = gitCommits(project.path, null).slice(0, 10);
-  const runCommits = run === undefined ? [] : gitCommits(project.path, run.startedAt);
+  const runCommits = run === undefined ? [] : gitCommits(project.path, run.startedAt)
+    .filter(commit => run.endedAt === null || Date.parse(commit.date) <= Date.parse(run.endedAt) + 1000);
 
   if (run === undefined) {
     return {
@@ -232,18 +236,20 @@ function buildProject(
   for (const action of launched) if (!briefNames.includes(action.launchedBrief as string)) briefNames.push(action.launchedBrief as string);
   for (const worker of live) { const name = basename(worker.brief); if (!briefNames.includes(name)) briefNames.push(name); }
   const outsSrc = runOuts(project.path);
-  const outs = outsSrc.available ? outsSrc.data : [];
-  const sessions = hermes.sessionsIn(project.path, run.startedAt);
+  const inRun = (at: string): boolean => Date.parse(at) >= Date.parse(run.startedAt) &&
+    (run.endedAt === null || Date.parse(at) <= Date.parse(run.endedAt) + 1000);
+  const outs = outsSrc.available ? outsSrc.data.filter(out => inRun(out.mtime)) : [];
+  const sessions = hermes.sessionsIn(project.path, run.startedAt).filter(session => session.startedAt !== null && inRun(session.startedAt));
   const claimed = new Set<string>();
   const orchestratorId = `orch:${run.id}`;
 
   const workers: AgentView[] = briefNames.map((briefName) => {
     const stem = briefName.replace(/\.md$/, "");
-    const briefPath = join(project.path, "docs", "review", "briefs", briefName);
-    const briefText = readText(briefPath);
+    let briefText: string | null = null;
+    try { briefText = readFileInside(project.path, "docs/review/briefs/" + briefName, 64 * 1024); } catch { /* Unreadable or unsafe path. */ }
     const out = outs.find((o) => o.name.replace(/\.(out|log|txt)$/, "") === stem) ?? null;
     const record = live.find((worker) => basename(worker.brief) === briefName) ?? null;
-    let session = out?.sessionId != null ? sessions.find((s) => s.id === out.sessionId) ?? null : null;
+    let session = out?.sessionId != null && !claimed.has(out.sessionId) ? sessions.find((s) => s.id === out.sessionId) ?? null : null;
     if (session === null && briefText !== null) {
       session = sessions.find((s) => !claimed.has(s.id) && promptContainsBrief(s.firstPrompt, briefText)) ?? null;
     }
@@ -253,23 +259,29 @@ function buildProject(
     const link = linkTask(tasks, session?.id ?? out?.sessionId ?? null, edited);
     const launchIndex = trace.actions.findIndex((a) => a.launchedBrief === briefName);
     const afterLaunch = launchIndex < 0 ? [] : trace.actions.slice(launchIndex + 1);
-    const workerStart = record?.startedAt ?? session?.startedAt ?? null;
+    const workerStart = record?.startedAt ?? session?.startedAt ?? launched.find(a => a.launchedBrief === briefName)?.at ?? null;
     const commitsTouching = edited.length === 0 ? [] : runCommits
       .filter((c) => workerStart === null || Date.parse(c.date) >= Date.parse(workerStart) - 1000)
       .filter((c) => c.files.some((f) => edited.includes(f))).map((c) => c.hash);
     const finished = out !== null && out.exit !== null;
-    const lastEventAt = wtrace.lastAt ?? (out === null ? null : out.mtime);
-    const live_ = liveness({ processAlive: record !== null ? true : (finished ? null : (session?.endedAt != null ? null : false)), finished, lastEventMs: lastEventAt === null ? null : Date.parse(lastEventAt), nowMs });
+    const lastEventAt = finished ? out!.mtime : wtrace.lastAt ?? session?.endedAt ?? null;
+    const sessionFinished = session?.endedAt != null;
+    const live_ = liveness({ processAlive: record !== null ? true : (finished || sessionFinished ? null : false), finished: finished || sessionFinished, lastEventMs: lastEventAt === null ? null : Date.parse(lastEventAt), nowMs });
     const latest = wtrace.actions.at(-1) ?? null;
     let state: ActivityKind;
     // A worker's own EXIT=0 is a claim; only a verified plan task is "completed".
     if (finished) state = out?.exit !== 0 ? "failed" : link?.task.state === "verified" ? "completed" : "awaiting_verification";
+    else if (sessionFinished) state = "awaiting_verification";
     else if (live_ === "disconnected") state = "idle";
     else if (latest !== null) state = latest.kind === "unknown" ? "implementing" : latest.kind;
     else state = "implementing";
     const status = finished
       ? `worker exited ${out?.exit}${out?.exit !== 0 ? "" : link?.task.state === "verified" ? " · task verified" : " · awaiting orchestrator verification"}`
-      : live_ === "disconnected" ? "no live process and no EXIT marker (interrupted)" : `running (${live_})`;
+      : sessionFinished ? "Hermes session ended; no launcher exit recorded" : live_ === "disconnected" ? "no live process and no EXIT marker (interrupted)" : `running (${live_})`;
+    let report = wtrace.report;
+    if (report === null && finished) {
+      try { report = readTailInside(project.path, "docs/review/runs/" + out!.name, 4096); } catch { /* Output disappeared or changed. */ }
+    }
     const stages = stagesFor({
       briefExists: briefText !== null,
       workerActions: wtrace.actions,
@@ -309,10 +321,12 @@ function buildProject(
       history: wtrace.actions.slice(-40).map((a) => redactAction(a, redact)),
       stages,
       exitCode: out?.exit ?? null,
-      report: wtrace.report === null ? null : redact(wtrace.report),
+      report: report === null ? null : redact(report),
       sessionId: session?.id ?? out?.sessionId ?? null,
       brief: `docs/review/briefs/${briefName}`,
       output: out === null ? null : `docs/review/runs/${out.name}`,
+      endedAt: finished ? out!.mtime : session?.endedAt ?? (runEnded ? run.endedAt : null),
+      evidence: { launches: launched.filter(a => a.launchedBrief === briefName).map(a => redactAction(a, redact)), resultAt: finished ? out!.mtime : null },
       verification: [],
     };
   });
@@ -373,6 +387,7 @@ function buildProject(
     sessionId: run.sessionId,
     brief: null,
     output: null,
+    endedAt: run.endedAt,
     verification: verifications.slice(0, 6),
   };
 

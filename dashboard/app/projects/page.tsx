@@ -100,7 +100,7 @@ function ProjectList(): React.ReactElement {
               <TBody>
                 {projects.map((project) => (
                   <TR key={project.id}>
-                    <TD className="font-medium">{project.name}</TD>
+                    <TD className="font-medium"><Link href={`/projects/command?id=${encodeURIComponent(project.id)}`} className="text-accent hover:underline">{project.name}</Link></TD>
                     <TD>
                       <Mono className="text-muted">{project.id}</Mono>
                     </TD>
@@ -129,7 +129,7 @@ function ProjectList(): React.ReactElement {
                         aria-label={`Open project ${project.name}`}
                         className={buttonVariants({ size: "sm", variant: "ghost" })}
                       >
-                        detail
+                        overview
                       </Link>
                     </TD>
                   </TR>
