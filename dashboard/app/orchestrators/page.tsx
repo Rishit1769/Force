@@ -1,4 +1,6 @@
 "use client";
+import { OrchestratorsInsights } from "@/components/insights";
+import { Workflow as PageIcon } from "lucide-react";
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -190,6 +192,7 @@ function RunView({ runId }: { runId: string }): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title={runId}
         subtitle="GET /api/runs/:id · events, stderr, gates, transitions"
         actions={
@@ -358,10 +361,10 @@ export default function OrchestratorsPage(): React.ReactElement {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <ProjectPicker param="project" value={projectId} label="Project filter" placeholder="All projects" />
-      </div>
+      <PageHeader icon={PageIcon} title="Orchestrators" subtitle="Claude Code and Codex sessions, live and historical"
+        actions={<ProjectPicker param="project" value={projectId} label="Project" placeholder="All projects" />} />
       <OrchestratorCards projectId={projectId} />
+      <OrchestratorsInsights project={projectId} />
       <RunList projectId={projectId} />
     </div>
   );

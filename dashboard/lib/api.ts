@@ -111,24 +111,31 @@ export function useApi<T>(path: string | null, intervalMs = 5000): ApiState<T> {
 
 export interface StreamState {
   snapshot: Snapshot | null;
+  /** EventSource is open and heartbeats (`event: ping`, every 15 s) keep arriving. */
   connected: boolean;
-  /** ISO time of the last tick or connection open. */
-  lastTickAt: string | null;
+  /** Connection open but no heartbeat for SSE_STALE_MS: the link is unhealthy. */
   stale: boolean;
+  /** ISO time of the last heartbeat or tick (connectivity). */
+  lastTickAt: string | null;
+  /** ISO time the snapshot last changed (data freshness; ticks are sent only on change). */
+  lastDataAt: string | null;
+  /** Coarse clock (5 s) shared by relative-time displays. */
+  now: number;
   error: string | null;
 }
 
-const SSE_STALE_MS = 10_000;
+const SSE_STALE_MS = 45_000;
 
 /**
- * Subscribes to `/api/stream?project=…`. The server emits an `event: tick`
- * payload only when the snapshot changes, so "stale" means "nothing moved for
- * 10 s", exactly as the brief specifies.
+ * Subscribes to `/api/stream?project=…`. The server sends `event: tick` only when
+ * the snapshot changes and `event: ping` every heartbeat, so connectivity
+ * (heartbeats) and data freshness (last change) are tracked separately.
  */
 export function useStream(project: string = "all"): StreamState {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [connected, setConnected] = useState(false);
   const [lastTickAt, setLastTickAt] = useState<string | null>(null);
+  const [lastDataAt, setLastDataAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState<number>(0);
 
@@ -137,12 +144,7 @@ export function useStream(project: string = "all"): StreamState {
     const filter = project === "" ? "all" : project;
     const source = new EventSource(`/api/stream?project=${encodeURIComponent(filter)}`);
     let closed = false;
-
-    const note = (): void => {
-      if (closed) return;
-      setLastTickAt(new Date().toISOString());
-    };
-
+    const beat = (): void => { if (!closed) setLastTickAt(new Date().toISOString()); };
     const onTick = (event: MessageEvent<string>): void => {
       if (closed) return;
       try {
@@ -150,40 +152,41 @@ export function useStream(project: string = "all"): StreamState {
         if (parsed !== null && typeof parsed === "object" && Array.isArray(parsed.runningRuns)) {
           setSnapshot(parsed);
           setError(null);
-          note();
+          setLastDataAt(new Date().toISOString());
+          beat();
         }
       } catch {
         setError("malformed tick payload");
       }
     };
-
+    const onPing = (): void => beat();
     source.addEventListener("tick", onTick as EventListener);
+    source.addEventListener("ping", onPing);
     source.addEventListener("open", () => {
       if (closed) return;
       setConnected(true);
       setError(null);
-      note();
+      beat();
     });
     source.addEventListener("error", () => {
       if (closed) return;
       setConnected(false);
-      setError("stream disconnected");
+      setError("stream disconnected; the browser retries automatically");
     });
-
-    const clock = setInterval(() => setNow(Date.now()), 1000);
-
+    setNow(Date.now());
+    const clock = setInterval(() => setNow(Date.now()), 5000);
     return () => {
       closed = true;
       clearInterval(clock);
       source.removeEventListener("tick", onTick as EventListener);
+      source.removeEventListener("ping", onPing);
       source.close();
     };
   }, [project]);
 
   const last = lastTickAt === null ? Number.NaN : Date.parse(lastTickAt);
-  const stale = now > 0 && Number.isFinite(last) && now - last > SSE_STALE_MS;
-
-  return { snapshot, connected, lastTickAt, stale, error };
+  const stale = connected && now > 0 && Number.isFinite(last) && now - last > SSE_STALE_MS;
+  return { snapshot, connected, stale, lastTickAt, lastDataAt, now, error };
 }
 
 /**

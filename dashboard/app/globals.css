@@ -1,18 +1,32 @@
 @import "tailwindcss";
 
 @theme {
-  --color-ink: #0b0d10;
-  --color-panel: #12151a;
-  --color-panel-2: #171b21;
-  --color-line: #1f242c;
-  --color-line-2: #2a313b;
-  --color-fg: #d6dbe1;
-  --color-muted: #8b949e;
-  --color-accent: #4f9cf9;
-  --color-ok: #3fb950;
-  --color-bad: #f85149;
-  --color-warn: #d29922;
-  --color-idle: #6e7681;
+  /* Surfaces: layered neutrals, darkest at the page, lighter for raised cards. */
+  --color-ink: #090b0f;
+  --color-panel: #10131a;
+  --color-panel-2: #151922;
+  --color-panel-3: #1b202b;
+  --color-line: #1c212b;
+  --color-line-2: #2a313d;
+  --color-fg: #e4e8ee;
+  --color-muted: #8b94a3;
+  --color-faint: #5c6574;
+  /* Restrained accents. */
+  --color-accent: #5b8cff;
+  --color-indigo: #7c83ff;
+  --color-cyan: #2bb8d6;
+  --color-ok: #3fb97a;
+  --color-bad: #f0616d;
+  --color-warn: #e0a640;
+  --color-idle: #6b7482;
+  /* Chart series (colour-blind-aware order). */
+  --color-c1: #5b8cff;
+  --color-c2: #2bb8d6;
+  --color-c3: #7c83ff;
+  --color-c4: #3fb97a;
+  --color-c5: #e0a640;
+  --color-c6: #c084fc;
+  --color-c7: #f0616d;
 
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial,
     sans-serif;
@@ -110,3 +124,18 @@
 @media (prefers-reduced-motion: reduce) {
   .live-dot { animation: none; }
 }
+
+/* Skeleton shimmer for loading states (static when reduced motion is preferred). */
+.skeleton {
+  background: linear-gradient(90deg, var(--color-panel-2) 0%, var(--color-panel-3) 50%, var(--color-panel-2) 100%);
+  background-size: 200% 100%;
+  animation: skeleton-shift 1.4s ease-in-out infinite;
+  border-radius: 6px;
+}
+@keyframes skeleton-shift { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+/* Recharts: keep axis/legend text on the design tokens. */
+.recharts-cartesian-axis-tick-value { fill: var(--color-muted); font-size: 10.5px; }
+.recharts-legend-item-text { color: var(--color-muted) !important; font-size: 11px; }
+.recharts-tooltip-cursor { fill: color-mix(in srgb, var(--color-accent) 8%, transparent); }

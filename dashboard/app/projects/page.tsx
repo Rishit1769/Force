@@ -1,4 +1,6 @@
 "use client";
+import { ProjectsInsights } from "@/components/insights";
+import { FolderGit2 as PageIcon } from "lucide-react";
 
 import Link from "next/link";
 import { useApi, orUnavailable, setQueryParam, useQueryParam } from "@/lib/api";
@@ -68,6 +70,7 @@ function ProjectList(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Projects"
         subtitle="GET /api/projects · select a project to open its detail view"
         actions={<SourceMeta at={src !== null && src.available ? src.at : null} stale={src !== null && src.available ? src.stale : undefined} />}
@@ -189,6 +192,7 @@ function ProjectView({ id }: { id: string }): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title={`Project ${id}`}
         subtitle="GET /api/projects/:id · runs, spec, PROGRESS.md, tasks"
         actions={
@@ -392,6 +396,7 @@ export default function ProjectsPage(): React.ReactElement {
   return (
     <div className="flex flex-col gap-3">
       <ProjectPicker param="id" value={id} placeholder="All projects (list view)" label="Project" />
+      <ProjectsInsights project={id} />
       {id === null ? <ProjectList /> : <ProjectView id={id} />}
     </div>
   );

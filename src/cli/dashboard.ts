@@ -8,6 +8,7 @@ import { pidAlive } from "../core/lock.ts";
 import { forceHome } from "../core/paths.ts";
 import { DASHBOARD_REVISION, loadDashboardBuild } from "../server/dashboardBuild.ts";
 import { createServer } from "../server/api.ts";
+import { startCollector } from "../core/telemetry.ts";
 import { defaultIo, type CliIo } from "./init.ts";
 
 const DEFAULT_PORT = 4777;
@@ -229,6 +230,22 @@ export async function cmdDashboard(args: string[], io: CliIo = defaultIo()): Pro
     }
     warn(io, `Dashboard failed to start: ${(error as Error).message}`);
     return 1;
+  }
+
+  // Local telemetry (system, quota snapshots, lanes). Observability only: the
+  // autonomous runtime never reads it, and FORCE_NO_TELEMETRY=1 disables it.
+  if (io.env.FORCE_NO_TELEMETRY !== "1") {
+    try {
+      const which = spawnSync("which", ["hermes"], { encoding: "utf8" });
+      const collector = startCollector({
+        file: join(home, "telemetry.db"),
+        hermesBin: which.status === 0 ? which.stdout.trim() : null,
+        hermesHome: io.env.HERMES_HOME || undefined,
+      });
+      server.on("close", () => collector.stop());
+    } catch (error) {
+      warn(io, `Telemetry collector disabled: ${(error as Error).message}`);
+    }
   }
 
   const address = server.address();

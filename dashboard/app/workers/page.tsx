@@ -1,4 +1,6 @@
 "use client";
+import { WorkersInsights } from "@/components/insights";
+import { Bot as PageIcon } from "lucide-react";
 
 import { useState } from "react";
 import { orUnavailable, useApi, useQueryParam } from "@/lib/api";
@@ -47,6 +49,7 @@ export default function WorkersPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Workers"
         subtitle="DeepSeek sessions whose cwd is inside a registered repo · /api/workers"
         actions={<SourceMeta at={meta.at} stale={meta.stale} />}
@@ -54,6 +57,7 @@ export default function WorkersPage(): React.ReactElement {
       <div className="mb-3">
         <WorkerCards projectId={projectId} />
       </div>
+      <div className="mb-6"><WorkersInsights project={projectId} /></div>
       <Stack>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <ProjectPicker param="project" value={projectId} placeholder="All projects" label="Project filter" />

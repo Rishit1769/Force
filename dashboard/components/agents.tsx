@@ -1,27 +1,22 @@
 "use client";
 /**
- * Live agent activity: cards, hierarchy, evidence stepper and project progress.
- * Data comes from the SSE snapshot (`activity`, projects with an open run) and
- * GET /api/activity (all projects, polled slowly). Nothing here infers progress:
- * every stage, state and file is rendered exactly as the server observed it.
+ * Live agent activity: compact cards, hierarchy, execution timeline, evidence
+ * stepper and project progress. Data: SSE snapshot `activity` (open runs) merged
+ * over GET /api/activity (all projects, 15 s). Nothing here infers progress; every
+ * stage, state and file is rendered exactly as the server observed it.
  */
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, GitCommit, Users } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Clock3, Cpu, FileCode2, GitCommit, Target, Users, Workflow } from "lucide-react";
 
 import { useApi } from "@/lib/api";
 import { useStreamContext } from "@/components/stream-provider";
+import { ExecutionTimeline, compact, type TimelineItem } from "@/components/charts";
+import { EmptyState } from "@/components/page";
 import { Mono, Panel } from "@/components/source";
 import { Badge } from "@/components/ui/badge";
-import { ago, duration, num } from "@/lib/format";
-import type {
-  ActivityKind,
-  AgentAction,
-  AgentStage,
-  AgentView,
-  Liveness,
-  ProjectActivity,
-  Src,
-} from "@/lib/types";
+import { ago, duration } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import type { ActivityKind, AgentAction, AgentStage, AgentView, Liveness, ProjectActivity, Src } from "@/lib/types";
 
 type Tone = "neutral" | "ok" | "bad" | "warn" | "idle";
 
@@ -49,57 +44,28 @@ export function useActivity(projectId: string | null = null): { projects: Projec
   }, [full.data, full.error, state.snapshot, projectId]);
 }
 
+/** Shared coarse clock (5 s) from the stream provider; no extra timers. */
+export function useNow(): number {
+  const { state } = useStreamContext();
+  return state.now === 0 ? Date.now() : state.now;
+}
+
+export const isLive = (agent: AgentView): boolean => agent.liveness !== "finished" && agent.liveness !== "disconnected";
+
 // ---------------------------------------------------------------- small parts
 
 const LIVENESS: Record<Liveness, { tone: Tone; label: string; hint: string }> = {
-  active: { tone: "ok", label: "active", hint: "observable event in the last 90 s" },
-  waiting: { tone: "neutral", label: "waiting", hint: "no own events; its workers are still running" },
-  idle: { tone: "idle", label: "idle", hint: "no observable event for 90 s – 10 min; process alive" },
-  stalled: { tone: "warn", label: "stalled", hint: "no observable event for over 10 min; process alive" },
-  disconnected: { tone: "bad", label: "disconnected", hint: "process gone without a recorded end (interrupted)" },
-  finished: { tone: "neutral", label: "finished", hint: "run or worker ended (see status)" },
+  active: { tone: "ok", label: "Active", hint: "observable event in the last 90 s" },
+  waiting: { tone: "neutral", label: "Waiting", hint: "no own events; its workers are still running" },
+  idle: { tone: "idle", label: "Idle", hint: "no observable event for 90 s – 10 min; process alive" },
+  stalled: { tone: "warn", label: "Stalled", hint: "no observable event for over 10 min; process alive" },
+  disconnected: { tone: "bad", label: "Interrupted", hint: "process gone without a recorded end" },
+  finished: { tone: "neutral", label: "Ended", hint: "run or worker ended (see status)" },
 };
 
 const KIND_TONE: Partial<Record<ActivityKind, Tone>> = {
-  completed: "ok",
-  failed: "bad",
-  blocked: "bad",
-  awaiting_verification: "warn",
-  retrying: "warn",
-  correcting: "warn",
-  idle: "idle",
+  completed: "ok", failed: "bad", blocked: "bad", awaiting_verification: "warn", retrying: "warn", correcting: "warn", idle: "idle",
 };
-
-export function LivenessBadge({ value }: { value: Liveness }): React.ReactElement {
-  const meta = LIVENESS[value];
-  return (
-    <Badge tone={meta.tone} title={meta.hint}>
-      <span className={value === "active" ? "live-dot" : undefined} aria-hidden="true">●</span>
-      {meta.label}
-    </Badge>
-  );
-}
-
-function KindBadge({ agent }: { agent: AgentView }): React.ReactElement {
-  return <Badge tone={KIND_TONE[agent.state] ?? "neutral"}>{agent.stateLabel}</Badge>;
-}
-
-function statusGlyph(status: AgentAction["status"]): string {
-  return status === "running" ? "▸" : status === "failed" ? "✕" : status === "ok" ? "✓" : "·";
-}
-
-function ActionLine({ action, now }: { action: AgentAction; now: number }): React.ReactElement {
-  return (
-    <li className="flex min-w-0 items-start gap-2 py-0.5 text-2xs">
-      <span className={action.status === "failed" ? "text-bad" : action.status === "running" ? "text-accent" : "text-muted"} aria-hidden="true">
-        {statusGlyph(action.status)}
-      </span>
-      <span className="w-28 shrink-0 text-muted">{KIND_TEXT[action.kind]}</span>
-      <span className="min-w-0 flex-1 truncate font-mono text-fg" title={action.text}>{action.text}</span>
-      {action.at !== null ? <span className="shrink-0 text-muted">{ago(action.at, now)}</span> : null}
-    </li>
-  );
-}
 
 const KIND_TEXT: Record<ActivityKind, string> = {
   planning: "planning", reading_spec: "reading spec", inspecting: "inspecting", writing_brief: "writing brief",
@@ -109,43 +75,62 @@ const KIND_TEXT: Record<ActivityKind, string> = {
   blocked: "blocked", idle: "idle", unknown: "command",
 };
 
+export function LivenessBadge({ value }: { value: Liveness }): React.ReactElement {
+  const meta = LIVENESS[value];
+  return (
+    <Badge tone={meta.tone} title={meta.hint}>
+      <span className={cn("size-1.5 rounded-full bg-current", value === "active" ? "live-dot" : undefined)} aria-hidden="true" />
+      {meta.label}
+    </Badge>
+  );
+}
+
+/** One readable sentence for "what is it doing", from the classified action (raw command stays in details). */
+export function activitySentence(agent: AgentView): string {
+  if (agent.liveness === "finished") return agent.status;
+  if (agent.liveness === "disconnected") return "Interrupted — no live process and no recorded end";
+  const action = agent.current ?? agent.lastCompleted;
+  if (action === null) return agent.stateLabel;
+  const file = action.files.find((f) => !f.startsWith("docs/review/runs/")) ?? action.files[0];
+  if (action.launchedBrief !== undefined) return `${agent.state === "waiting_worker" ? "Waiting for worker" : "Delegating"} · ${action.launchedBrief.replace(/\.md$/, "")}`;
+  if (action.kind === "message") return "Reporting progress";
+  return file !== undefined ? `${agent.stateLabel} · ${file}` : agent.stateLabel;
+}
+
 const STAGE_LABEL: Record<AgentStage["name"], string> = {
   assigned: "Assigned", investigation: "Investigation", implementation: "Implementation",
   testing: "Testing", review: "Review", commit: "Commit", completed: "Completed",
 };
 
 /** Lifecycle stepper. A stage is filled only when the server cites evidence for it. */
-export function Stepper({ stages }: { stages: AgentStage[] }): React.ReactElement {
+export function Stepper({ stages, compactView = false }: { stages: AgentStage[]; compactView?: boolean }): React.ReactElement {
   return (
-    <ol className="flex flex-wrap items-center gap-y-1 text-2xs" aria-label="Task lifecycle">
+    <ol className="flex w-full items-center" aria-label="Task lifecycle">
       {stages.map((stage, index) => (
-        <li key={stage.name} className="flex items-center">
-          <span
-            className={
-              "rounded border px-1.5 py-0.5 " +
-              (stage.done ? "border-ok/40 bg-ok/12 text-ok" : "border-line-2 bg-panel text-muted")
-            }
-            title={stage.done ? `Evidence: ${stage.evidence ?? "recorded"}` : "Not observed"}
-          >
-            {stage.done ? "✓ " : ""}{STAGE_LABEL[stage.name]}
+        <li key={stage.name} className={cn("flex min-w-0 items-center", index < stages.length - 1 ? "flex-1" : undefined)}>
+          <span className="flex min-w-0 flex-col items-center gap-0.5" title={stage.done ? `${STAGE_LABEL[stage.name]} — evidence: ${stage.evidence ?? "recorded"}` : `${STAGE_LABEL[stage.name]} — not observed`}>
+            <span className={cn("grid size-4 place-items-center rounded-full border text-[9px] font-bold", stage.done ? "border-ok bg-ok/20 text-ok" : "border-line-2 bg-panel text-faint")}>
+              {stage.done ? "✓" : index + 1}
+            </span>
+            {!compactView ? <span className={cn("truncate text-[10px]", stage.done ? "text-fg" : "text-faint")}>{STAGE_LABEL[stage.name]}</span> : null}
           </span>
-          {index < stages.length - 1 ? <span className="px-1 text-line-2" aria-hidden="true">→</span> : null}
+          {index < stages.length - 1 ? <span className={cn("mx-1 h-px flex-1", stage.done && stages[index + 1].done ? "bg-ok/60" : "bg-line-2")} aria-hidden="true" /> : null}
         </li>
       ))}
     </ol>
   );
 }
 
-function Meter({ label, value, total }: { label: string; value: number; total: number }): React.ReactElement {
-  const pct = total === 0 ? 0 : Math.round((value / total) * 100);
+function Meter({ label, value, total, color = "bg-ok" }: { label: string; value: number; total: number; color?: string }): React.ReactElement {
+  const pctValue = total === 0 ? 0 : Math.round((value / total) * 100);
   return (
     <div className="min-w-0">
-      <div className="flex justify-between text-2xs text-muted">
-        <span>{label}</span>
-        <span className="font-mono text-fg">{value}/{total}{total > 0 ? ` · ${pct}%` : ""}</span>
+      <div className="flex justify-between gap-2 text-2xs">
+        <span className="truncate text-muted">{label}</span>
+        <span className="shrink-0 font-mono text-fg">{value}/{total}<span className="text-muted"> · {pctValue}%</span></span>
       </div>
-      <div className="mt-1 h-1.5 overflow-hidden rounded bg-line" role="meter" aria-valuemin={0} aria-valuemax={total} aria-valuenow={value} aria-label={label}>
-        <div className="h-full bg-ok/70" style={{ width: `${pct}%` }} />
+      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line" role="meter" aria-valuemin={0} aria-valuemax={total} aria-valuenow={value} aria-label={label}>
+        <div className={cn("h-full rounded-full", color)} style={{ width: `${pctValue}%` }} />
       </div>
     </div>
   );
@@ -154,117 +139,112 @@ function Meter({ label, value, total }: { label: string; value: number; total: n
 function Field({ label, children }: { label: string; children: React.ReactNode }): React.ReactElement {
   return (
     <div className="min-w-0">
-      <div className="text-2xs uppercase tracking-wide text-muted">{label}</div>
-      <div className="min-w-0 text-xs text-fg">{children}</div>
+      <div className="text-[10px] font-medium uppercase tracking-wider text-faint">{label}</div>
+      <div className="mt-0.5 min-w-0 text-xs text-fg">{children}</div>
     </div>
   );
 }
 
-function tokenText(agent: AgentView): string | null {
+function TokenStrip({ agent }: { agent: AgentView }): React.ReactElement | null {
   const t = agent.tokens;
   if (t === null) return null;
-  const parts: string[] = [];
-  if (t.input !== null) parts.push(`${num(t.input)} in`);
-  if (t.output !== null) parts.push(`${num(t.output)} out`);
-  if (t.cacheRead !== null) parts.push(`${num(t.cacheRead)} cached`);
-  if (t.reasoning !== null) parts.push(`${num(t.reasoning)} reasoning`);
-  if (t.modelCalls !== null) parts.push(`${num(t.modelCalls)} model calls`);
-  if (t.toolCalls !== null) parts.push(`${num(t.toolCalls)} tool calls`);
-  return parts.length === 0 ? null : parts.join(" · ");
+  const items: [string, number | null][] = [["in", t.input], ["cached", t.cacheRead], ["out", t.output], ["calls", t.modelCalls]];
+  const shown = items.filter(([, v]) => v !== null);
+  if (shown.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-muted" title={t.reasoning !== null ? `${t.reasoning} reasoning tokens (part of output)` : undefined}>
+      {shown.map(([k, v]) => <span key={k}><span className="font-mono text-fg">{compact(v)}</span> {k}</span>)}
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------- agent card
 
 export function AgentCard({ agent, now, defaultOpen = false }: { agent: AgentView; now: number; defaultOpen?: boolean }): React.ReactElement {
   const [open, setOpen] = useState(defaultOpen);
-  const tokens = tokenText(agent);
+  const [objectiveOpen, setObjectiveOpen] = useState(false);
   const ended = agent.liveness === "finished";
-  const doing = agent.current ?? (ended ? null : agent.lastCompleted);
+  const RoleIcon = agent.role === "orchestrator" ? Workflow : Bot;
   return (
     <article
-      className={
-        "min-w-0 rounded-md border bg-panel-2 p-3 " +
-        (agent.liveness === "active" ? "border-accent/40" : agent.liveness === "disconnected" || agent.state === "failed" ? "border-bad/40" : "border-line-2")
-      }
+      className={cn(
+        "flex min-w-0 flex-col gap-2.5 rounded-lg border bg-panel-2 p-3.5",
+        agent.liveness === "active" ? "border-accent/35" : agent.liveness === "disconnected" || agent.state === "failed" ? "border-bad/40" : "border-line-2",
+      )}
       aria-label={agent.name}
     >
-      <header className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <Badge tone="neutral">{agent.role === "orchestrator" ? "orchestrator" : "worker"}</Badge>
-            <h3 className="truncate text-sm font-semibold text-fg" title={agent.name}>{agent.name}</h3>
-          </div>
-          <div className="mt-0.5 text-2xs text-muted">
-            <Mono>{agent.model ?? "model unknown"}</Mono> · {agent.provider ?? "provider unknown"} · effort {agent.effort ?? "—"}
-            <span title={agent.effortSource === "configured" ? "Value FORCE passes at launch; the runtime does not report the applied effort" : "Reported by the runtime"}>
-              {agent.effortSource === "configured" ? " (configured)" : " (reported)"}
-            </span>
-            {" · "}{agent.projectName}
+      <header className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg", agent.role === "orchestrator" ? "bg-indigo/15 text-indigo" : "bg-cyan/15 text-cyan")}>
+            <RoleIcon className="size-4" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <h3 className="truncate text-[13px] font-semibold text-fg" title={agent.name}>{agent.name}</h3>
+            <p className="truncate text-2xs text-muted">
+              <Mono>{agent.model ?? "model unknown"}</Mono> · {agent.provider ?? "—"} · {agent.effort ?? "—"} effort
+            </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <KindBadge agent={agent} />
-          <LivenessBadge value={agent.liveness} />
-        </div>
+        <LivenessBadge value={agent.liveness} />
       </header>
 
-      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="rounded-md border border-line bg-panel px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <Badge tone={KIND_TONE[agent.state] ?? "neutral"}>{agent.stateLabel}</Badge>
+          <span className="text-2xs text-faint">last event {ago(agent.lastEventAt, now)}</span>
+        </div>
+        <p className="mt-1 text-xs text-fg" title={agent.current?.text ?? agent.lastCompleted?.text ?? undefined}>{activitySentence(agent)}</p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <Field label={agent.role === "worker" ? "Task" : "Phase"}>
           {agent.role === "worker"
             ? agent.task !== null
-              ? <span title={`Linked because ${agent.task.via}`}><Mono>{agent.task.id}</Mono> · {agent.task.description} <span className="text-muted">({agent.task.state})</span></span>
+              ? <span className="line-clamp-2" title={`${agent.task.id} · ${agent.task.description} (linked because ${agent.task.via})`}><Mono>{agent.task.id}</Mono> <span className="text-muted">({agent.task.state})</span></span>
               : <span className="text-muted">not identifiable from records</span>
-            : agent.phase !== null ? <span><Mono>{agent.phase.id}</Mono> · {agent.phase.description}</span> : <span className="text-muted">no plan phase</span>}
+            : agent.phase !== null ? <span className="line-clamp-2" title={agent.phase.description}><Mono>{agent.phase.id}</Mono> · {agent.phase.description}</span> : <span className="text-muted">no plan phase</span>}
         </Field>
-        <Field label="Objective">
-          {agent.objective !== null && agent.objective !== "" ? <span className="line-clamp-2">{agent.objective}</span> : <span className="text-muted">not recorded</span>}
+        <Field label="Elapsed">
+          <span className="inline-flex items-center gap-1"><Clock3 className="size-3 text-faint" aria-hidden="true" />{agent.startedAt === null ? "—" : duration(agent.startedAt, ended ? agent.lastEventAt : null, now)}</span>
         </Field>
       </div>
 
-      <div className="mt-2 rounded border border-line bg-panel px-2 py-1.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 text-2xs text-muted">
-          <span>{agent.current !== null ? "Now" : ended ? "Final status" : "Latest observed action"}</span>
-          <span>last event {ago(agent.lastEventAt, now)}</span>
-        </div>
-        {ended && agent.current === null ? (
-          <p className="text-xs text-fg">{agent.status}</p>
-        ) : doing !== null ? (
-          <p className="truncate font-mono text-xs text-fg" title={doing.text}>{doing.text}</p>
-        ) : (
-          <p className="text-xs text-muted">No action observed yet.</p>
-        )}
-      </div>
-
-      <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 text-2xs sm:grid-cols-2">
-        <div className="flex gap-2"><dt className="text-muted">Started</dt><dd className="text-fg">{agent.startedAt === null ? "—" : `${ago(agent.startedAt, now)} · ${duration(agent.startedAt, ended ? agent.lastEventAt : null, now)}`}</dd></div>
-        <div className="flex min-w-0 gap-2"><dt className="text-muted">Status</dt><dd className="truncate text-fg" title={agent.status}>{agent.status}</dd></div>
-        <div className="flex min-w-0 gap-2 sm:col-span-2"><dt className="shrink-0 text-muted">Last completed</dt><dd className="truncate font-mono text-fg" title={agent.lastCompleted?.text}>{agent.lastCompleted?.text ?? "—"}</dd></div>
-        {agent.next !== null ? <div className="flex min-w-0 gap-2 sm:col-span-2"><dt className="shrink-0 text-muted">Next (from its todo list)</dt><dd className="truncate text-fg">{agent.next}</dd></div> : null}
-        {tokens !== null ? <div className="flex min-w-0 gap-2 sm:col-span-2"><dt className="shrink-0 text-muted">Usage</dt><dd className="truncate text-fg">{tokens}</dd></div> : null}
-      </dl>
-
-      {agent.files.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-1" aria-label="Files">
-          {agent.files.slice(0, 6).map((file) => (
-            <span key={file} className="max-w-full truncate rounded border border-line-2 bg-panel px-1.5 py-0.5 font-mono text-2xs text-fg" title={file}>{file}</span>
-          ))}
-          {agent.files.length > 6 ? <span className="text-2xs text-muted">+{agent.files.length - 6} more</span> : null}
+      {agent.objective !== null && agent.objective !== "" ? (
+        <div className="min-w-0">
+          <div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-faint"><Target className="size-3" aria-hidden="true" />Objective</div>
+          <p className={cn("mt-0.5 text-xs text-fg", objectiveOpen ? undefined : "line-clamp-2")}>{agent.objective}</p>
+          {agent.objective.length > 110 ? (
+            <button type="button" className="text-2xs text-accent hover:underline" onClick={() => setObjectiveOpen((v) => !v)} aria-expanded={objectiveOpen}>
+              {objectiveOpen ? "Show less" : "Show full objective"}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
-      {agent.stages !== null ? <div className="mt-2"><Stepper stages={agent.stages} /></div> : null}
+      {agent.stages !== null ? <Stepper stages={agent.stages} /> : null}
 
-      <button
-        type="button"
-        className="mt-2 flex items-center gap-1 text-2xs text-accent hover:underline"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        {open ? "Hide details" : "Details: task, actions, files, verification, history"}
-      </button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2">
+        <TokenStrip agent={agent} />
+        <button type="button" className="ml-auto flex items-center gap-1 text-2xs text-accent hover:underline" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {open ? <ChevronDown className="size-3" aria-hidden="true" /> : <ChevronRight className="size-3" aria-hidden="true" />}
+          {open ? "Hide details" : "Details"}
+        </button>
+      </div>
       {open ? <AgentDetails agent={agent} now={now} /> : null}
     </article>
+  );
+}
+
+function ActionLine({ action, now }: { action: AgentAction; now: number }): React.ReactElement {
+  return (
+    <li className="flex min-w-0 items-start gap-2 py-0.5 text-2xs">
+      <span className={action.status === "failed" ? "text-bad" : action.status === "running" ? "text-accent" : "text-faint"} aria-hidden="true">
+        {action.status === "running" ? "▸" : action.status === "failed" ? "✕" : "✓"}
+      </span>
+      <span className="w-24 shrink-0 text-muted">{KIND_TEXT[action.kind]}</span>
+      <span className="min-w-0 flex-1 truncate font-mono text-fg" title={action.text}>{action.text}</span>
+      {action.at !== null ? <span className="shrink-0 text-faint">{ago(action.at, now)}</span> : null}
+    </li>
   );
 }
 
@@ -272,22 +252,25 @@ function AgentDetails({ agent, now }: { agent: AgentView; now: number }): React.
   const done = agent.history.filter((action) => action.status === "ok" || action.status === "failed");
   const pending = agent.history.filter((action) => action.status === "running");
   return (
-    <div className="mt-2 space-y-2 border-t border-line pt-2">
+    <div className="space-y-3 border-t border-line pt-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Current command">{agent.current !== null ? <Mono className="break-all text-2xs">{agent.current.text}</Mono> : <span className="text-muted">none running</span>}</Field>
+        <Field label="Last completed">{agent.lastCompleted !== null ? <Mono className="break-all text-2xs">{agent.lastCompleted.text}</Mono> : <span className="text-muted">—</span>}</Field>
+        <Field label="Status">{agent.status}</Field>
+        {agent.next !== null ? <Field label="Next (from its todo list)">{agent.next}</Field> : null}
+      </div>
       {agent.role === "orchestrator" && agent.runningTasks.length > 0 ? (
         <Field label="Plan tasks marked running">
-          <ul className="list-inside list-disc text-2xs">
-            {agent.runningTasks.map((task) => <li key={task.id}><Mono>{task.id}</Mono> · {task.description}</li>)}
-          </ul>
+          <ul className="space-y-0.5 text-2xs">{agent.runningTasks.map((task) => <li key={task.id}><Mono>{task.id}</Mono> · {task.description}</li>)}</ul>
         </Field>
       ) : null}
-      {agent.task !== null ? <Field label="Task link"><span className="text-2xs text-muted">{agent.task.via}</span></Field> : null}
-      {agent.brief !== null ? <Field label="Brief / output"><Mono className="text-2xs">{agent.brief}{agent.output !== null ? ` → ${agent.output}` : ""}</Mono></Field> : null}
+      {agent.task !== null ? <Field label="Task"><span className="text-2xs"><Mono>{agent.task.id}</Mono> · {agent.task.description} <span className="text-muted">— linked because {agent.task.via}</span></span></Field> : null}
       {agent.stages !== null ? (
         <Field label="Stage evidence">
           <ul className="text-2xs">
             {agent.stages.map((stage) => (
               <li key={stage.name} className="flex gap-2">
-                <span className={stage.done ? "text-ok" : "text-muted"}>{stage.done ? "✓" : "·"}</span>
+                <span className={stage.done ? "text-ok" : "text-faint"}>{stage.done ? "✓" : "·"}</span>
                 <span className="w-24 shrink-0 text-muted">{STAGE_LABEL[stage.name]}</span>
                 <span className="min-w-0 truncate font-mono text-fg" title={stage.evidence ?? undefined}>{stage.evidence ?? "not observed"}</span>
               </li>
@@ -295,71 +278,91 @@ function AgentDetails({ agent, now }: { agent: AgentView; now: number }): React.
           </ul>
         </Field>
       ) : null}
-      <Field label={`In progress (${pending.length})`}>
-        {pending.length === 0 ? <span className="text-2xs text-muted">none observed</span> : <ul>{pending.map((a, i) => <ActionLine key={i} action={a} now={now} />)}</ul>}
-      </Field>
-      <Field label={`Completed actions (latest ${Math.min(done.length, 25)} of ${done.length})`}>
-        {done.length === 0 ? <span className="text-2xs text-muted">none observed</span> : <ul>{done.slice(-25).reverse().map((a, i) => <ActionLine key={i} action={a} now={now} />)}</ul>}
-      </Field>
       {agent.files.length > 0 ? (
-        <Field label={`Affected files (${agent.files.length})`}>
-          <ul className="text-2xs">{agent.files.map((file) => <li key={file}><Mono>{file}</Mono></li>)}</ul>
+        <Field label={`Files (${agent.files.length})`}>
+          <div className="flex flex-wrap gap-1">
+            {agent.files.map((file) => (
+              <span key={file} className="inline-flex max-w-full items-center gap-1 truncate rounded border border-line-2 bg-panel px-1.5 py-0.5 font-mono text-2xs" title={file}>
+                <FileCode2 className="size-3 shrink-0 text-faint" aria-hidden="true" />{file}
+              </span>
+            ))}
+          </div>
         </Field>
       ) : null}
+      {pending.length > 0 ? <Field label={`In progress (${pending.length})`}><ul>{pending.map((a, i) => <ActionLine key={i} action={a} now={now} />)}</ul></Field> : null}
+      <Field label={`Execution history (latest ${Math.min(done.length, 30)} of ${done.length})`}>
+        {done.length === 0 ? <span className="text-2xs text-muted">none observed</span> : <ul className="max-h-60 overflow-y-auto">{done.slice(-30).reverse().map((a, i) => <ActionLine key={i} action={a} now={now} />)}</ul>}
+      </Field>
       {agent.verification.length > 0 ? (
         <Field label="Latest FORCE verifications">
-          <ul className="text-2xs">
-            {agent.verification.map((v, i) => (
-              <li key={i} className="flex gap-2"><span className={v.passed ? "text-ok" : "text-bad"}>{v.passed ? "pass" : "fail"}</span><Mono className="truncate">{v.command}</Mono><span className="text-muted">{ago(v.at, now)}</span></li>
-            ))}
-          </ul>
+          <ul className="text-2xs">{agent.verification.map((v, i) => <li key={i} className="flex gap-2"><span className={v.passed ? "text-ok" : "text-bad"}>{v.passed ? "pass" : "fail"}</span><Mono className="truncate">{v.command}</Mono><span className="text-faint">{ago(v.at, now)}</span></li>)}</ul>
         </Field>
       ) : null}
       {agent.report !== null ? (
-        <Field label="Final worker report">
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-panel p-2 font-mono text-2xs text-fg">{agent.report}</pre>
-        </Field>
+        <details>
+          <summary className="cursor-pointer text-2xs text-accent">Full worker report</summary>
+          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-panel p-2 font-mono text-2xs text-fg">{agent.report}</pre>
+        </details>
       ) : null}
-      {agent.sessionId !== null ? <Field label="Session"><Mono className="text-2xs">{agent.sessionId}</Mono></Field> : null}
+      <div className="grid grid-cols-1 gap-2 text-2xs text-muted sm:grid-cols-2">
+        {agent.sessionId !== null ? <span>Session <Mono>{agent.sessionId}</Mono></span> : null}
+        {agent.brief !== null ? <span className="truncate" title={`${agent.brief}${agent.output ? ` → ${agent.output}` : ""}`}>Brief <Mono>{agent.brief.split("/").pop()}</Mono>{agent.output !== null ? <> → <Mono>{agent.output.split("/").pop()}</Mono></> : null}</span> : null}
+        <span>Effort {agent.effort ?? "—"} ({agent.effortSource === "configured" ? "configured; not reported by the runtime" : "reported"})</span>
+        {agent.startedAt !== null ? <span>Started {new Date(agent.startedAt).toLocaleString()}</span> : null}
+      </div>
     </div>
   );
 }
 
-// ---------------------------------------------------------------- hierarchy + project
+// ---------------------------------------------------------------- hierarchy, timeline, project
 
-/** Project → orchestrator → workers. Workers that are live at the same time are marked parallel. */
+/** Horizontal timeline of the orchestrator and its workers (parallel bars overlap in time). */
+export function ProjectTimeline({ project, now }: { project: ProjectActivity; now: number }): React.ReactElement | null {
+  const items: TimelineItem[] = [];
+  const o = project.orchestrator;
+  if (o?.startedAt) items.push({ id: o.id, lane: "orchestrator", label: o.name, start: Date.parse(o.startedAt), end: o.liveness === "finished" || o.liveness === "disconnected" ? (o.lastEventAt ? Date.parse(o.lastEventAt) : null) : null, tone: "indigo" });
+  for (const w of project.workers) {
+    if (w.startedAt === null) continue;
+    const ended = !isLive(w);
+    items.push({
+      id: w.id, lane: w.name.replace("DeepSeek worker · ", ""), label: `${w.name} · ${w.stateLabel}`,
+      start: Date.parse(w.startedAt), end: ended ? (w.lastEventAt ? Date.parse(w.lastEventAt) : Date.parse(w.startedAt)) : null,
+      tone: w.state === "failed" ? "bad" : w.liveness === "disconnected" ? "warn" : w.state === "completed" ? "ok" : ended ? "idle" : "cyan",
+      detail: w.task?.id,
+    });
+  }
+  if (items.length === 0) return null;
+  const from = Math.min(...items.map((i) => i.start));
+  return <ExecutionTimeline items={items} from={from} to={now} now={now} />;
+}
+
+/** Project → orchestrator → workers. Active workers first; history collapsed. */
 export function Hierarchy({ project, now }: { project: ProjectActivity; now: number }): React.ReactElement {
   const orchestrator = project.orchestrator;
-  const liveWorkers = project.workers.filter((w) => w.liveness !== "finished" && w.liveness !== "disconnected");
-  const finished = project.workers.filter((w) => !liveWorkers.includes(w));
+  const active = project.workers.filter(isLive);
+  const history = project.workers.filter((w) => !isLive(w));
+  const failed = history.filter((w) => w.state === "failed").length;
+  const interrupted = history.filter((w) => w.liveness === "disconnected").length;
   return (
-    <div className="space-y-2">
-      {orchestrator !== null ? <AgentCard agent={orchestrator} now={now} /> : <p className="text-2xs text-muted">No orchestrator run recorded for this project.</p>}
-      {project.workers.length > 0 ? (
-        <div className="ml-3 space-y-2 border-l border-line-2 pl-3">
-          {liveWorkers.length > 0 ? (
-            <section aria-label="Running workers">
-              <div className="mb-1 flex items-center gap-1.5 text-2xs text-muted">
-                <Users className="size-3" aria-hidden="true" />
-                {liveWorkers.length > 1 ? <span className="text-accent">{liveWorkers.length} workers running in parallel</span> : "1 worker running"}
-              </div>
-              <div className={liveWorkers.length > 1 ? "grid grid-cols-1 gap-2 xl:grid-cols-2" : ""}>
-                {liveWorkers.map((worker) => <AgentCard key={worker.id} agent={worker} now={now} />)}
-              </div>
-            </section>
-          ) : null}
-          {finished.length > 0 ? (
-            <details>
-              <summary className="cursor-pointer text-2xs text-muted">Finished or interrupted workers in this run ({finished.length}{finished.some((w) => w.liveness === "disconnected") ? ` · ${finished.filter((w) => w.liveness === "disconnected").length} interrupted` : ""})</summary>
-              <div className="mt-2 grid grid-cols-1 gap-2 xl:grid-cols-2">
-                {finished.map((worker) => <AgentCard key={worker.id} agent={worker} now={now} />)}
-              </div>
-            </details>
-          ) : null}
+    <div className="space-y-3">
+      {orchestrator !== null ? <AgentCard agent={orchestrator} now={now} /> : <EmptyState title="No orchestrator run recorded" />}
+      <div className="ml-4 space-y-3 border-l border-line-2 pl-4">
+        <div className="flex items-center gap-1.5 text-2xs text-muted">
+          <Users className="size-3.5" aria-hidden="true" />
+          {active.length > 1 ? <span className="text-cyan">{active.length} workers running in parallel</span> : active.length === 1 ? "1 worker running" : "No worker running"}
         </div>
-      ) : orchestrator !== null ? (
-        <p className="ml-3 border-l border-line-2 pl-3 text-2xs text-muted">No DeepSeek worker launched in this run yet.</p>
-      ) : null}
+        {active.length > 0 ? (
+          <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">{active.map((w) => <AgentCard key={w.id} agent={w} now={now} />)}</div>
+        ) : null}
+        {history.length > 0 ? (
+          <details className="group">
+            <summary className="cursor-pointer text-2xs text-muted">
+              Worker history ({history.length}{failed > 0 ? ` · ${failed} failed` : ""}{interrupted > 0 ? ` · ${interrupted} interrupted` : ""})
+            </summary>
+            <div className="mt-2 grid grid-cols-1 gap-3 2xl:grid-cols-2">{history.map((w) => <AgentCard key={w.id} agent={w} now={now} />)}</div>
+          </details>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -373,44 +376,33 @@ export function ProjectProgress({ project, now }: { project: ProjectActivity; no
   const blockers = [...(plan?.blockers ?? []), ...(project.blockReason !== null && project.state === "blocked" ? [project.blockReason] : [])];
   return (
     <div className="space-y-3">
-      {plan === null ? (
-        <p className="text-2xs text-muted">{project.planIssue ?? "No implementation plan."}</p>
-      ) : (
+      {plan === null ? <p className="text-2xs text-muted">{project.planIssue ?? "No implementation plan."}</p> : (
         <>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Field label="Current phase">
-              {plan.currentPhase === null ? "—" : <span><Mono>{plan.currentPhase.id}</Mono> · {plan.currentPhase.description}</span>}
-            </Field>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <Field label="Current phase">{plan.currentPhase === null ? "—" : <span><Mono>{plan.currentPhase.id}</Mono> · {plan.currentPhase.description}</span>}</Field>
             <Meter label="Plan tasks verified" value={plan.tasksVerified} total={plan.tasksTotal} />
-            <Meter label="Requirements covered by verified tasks" value={plan.requirementsCovered} total={plan.requirementsTotal} />
+            <Meter label="Requirements covered" value={plan.requirementsCovered} total={plan.requirementsTotal} color="bg-accent" />
           </div>
-          <div className="flex flex-wrap gap-1" aria-label="Phases">
+          <div className="flex gap-0.5" aria-label="Phases">
             {plan.phases.map((phase) => {
               const verified = phase.tasks.filter((t) => t.state === "verified").length;
               return (
-                <span
-                  key={phase.id}
-                  className={
-                    "rounded border px-1.5 py-0.5 text-2xs " +
-                    (phase.state === "verified" ? "border-ok/40 bg-ok/12 text-ok" : phase.state === "running" ? "border-accent/50 bg-accent/10 text-fg" : phase.state === "blocked" ? "border-bad/40 bg-bad/12 text-bad" : "border-line-2 text-muted")
-                  }
-                  title={`${phase.description} · ${phase.state} · ${verified}/${phase.tasks.length} tasks verified`}
-                >
-                  {phase.id} {verified}/{phase.tasks.length}
-                </span>
+                <div key={phase.id} className="min-w-0 flex-1" title={`${phase.id} · ${phase.description} · ${phase.state} · ${verified}/${phase.tasks.length} tasks verified`}>
+                  <div className={cn("h-1.5 rounded-full", phase.state === "verified" ? "bg-ok" : phase.state === "running" ? "bg-accent" : phase.state === "blocked" ? "bg-bad" : "bg-line-2")} />
+                  <div className={cn("mt-1 truncate text-center text-[10px]", phase.state === "running" ? "text-fg" : "text-faint")}>{phase.id}</div>
+                </div>
               );
             })}
           </div>
         </>
       )}
-
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Field label={`Tasks in progress (${running.length})`}>
           {running.length === 0 ? <span className="text-2xs text-muted">none marked running</span> : (
-            <ul className="text-2xs">{running.map((t) => <li key={t.id} className="truncate"><Mono>{t.id}</Mono> · {t.description}</li>)}</ul>
+            <ul className="space-y-0.5 text-2xs">{running.map((t) => <li key={t.id} className="truncate" title={t.description}><Mono>{t.id}</Mono> · {t.description}</li>)}</ul>
           )}
           {plan !== null ? (
-            <div className="mt-1 flex flex-wrap gap-1 text-2xs">
+            <div className="mt-1.5 flex flex-wrap gap-1">
               {(["verified", "running", "pending", "blocked"] as const).map((state) => {
                 const count = tasks.filter((t) => t.state === state).length;
                 return count === 0 ? null : <Badge key={state} tone={TASK_TONE[state]}>{count} {state}</Badge>;
@@ -418,26 +410,25 @@ export function ProjectProgress({ project, now }: { project: ProjectActivity; no
             </div>
           ) : null}
         </Field>
-        <Field label="Latest verification results">
+        <Field label="Latest verification">
           {project.verifications.length === 0 ? <span className="text-2xs text-muted">no FORCE verifications recorded</span> : (
-            <ul className="text-2xs">
+            <ul className="space-y-0.5 text-2xs">
               {project.verifications.slice(0, 4).map((v, i) => (
-                <li key={i} className="flex min-w-0 gap-2"><span className={v.passed ? "text-ok" : "text-bad"}>{v.passed ? "pass" : "fail"}</span><span className="min-w-0 truncate font-mono" title={v.command}>{v.command}</span><span className="shrink-0 text-muted">{ago(v.at, now)}</span></li>
+                <li key={i} className="flex min-w-0 gap-2"><span className={v.passed ? "text-ok" : "text-bad"}>{v.passed ? "pass" : "fail"}</span><span className="min-w-0 truncate font-mono" title={v.command}>{v.command}</span><span className="shrink-0 text-faint">{ago(v.at, now)}</span></li>
               ))}
             </ul>
           )}
         </Field>
         <Field label="Recent commits">
           {project.commits.length === 0 ? <span className="text-2xs text-muted">none</span> : (
-            <ul className="text-2xs">
+            <ul className="space-y-0.5 text-2xs">
               {project.commits.slice(0, 4).map((c) => (
-                <li key={c.hash} className="flex min-w-0 gap-1.5"><GitCommit className="mt-0.5 size-3 shrink-0 text-muted" aria-hidden="true" /><Mono className="shrink-0 text-muted">{c.hash.slice(0, 7)}</Mono><span className="min-w-0 truncate" title={c.subject}>{c.subject}</span><span className="shrink-0 text-muted">{ago(c.date, now)}</span></li>
+                <li key={c.hash} className="flex min-w-0 gap-1.5"><GitCommit className="mt-0.5 size-3 shrink-0 text-faint" aria-hidden="true" /><span className="min-w-0 truncate" title={c.subject}>{c.subject}</span><span className="shrink-0 text-faint">{ago(c.date, now)}</span></li>
               ))}
             </ul>
           )}
         </Field>
       </div>
-
       {blockers.length > 0 || (plan?.ambiguities.length ?? 0) > 0 ? (
         <Field label="Blockers">
           <ul className="list-inside list-disc text-2xs text-bad">
@@ -450,17 +441,21 @@ export function ProjectProgress({ project, now }: { project: ProjectActivity; no
   );
 }
 
-/** Full project block for the Overview page. */
+/** Full project block (Overview): progress, timeline, hierarchy, optional raw log. */
 export function ProjectActivityPanel({ project, now }: { project: ProjectActivity; now: number }): React.ReactElement {
   const open = project.run !== null && project.run.endedAt === null;
   return (
     <Panel
-      title={`${project.name} · ${project.state}`}
-      description={open ? `run ${project.run?.id} · ${project.run?.orchestrator} · started ${ago(project.run?.startedAt, now)}` : project.run !== null ? `last run ${project.run.id} ended ${ago(project.run.endedAt, now)} (${project.run.endState ?? "unknown"})` : "no runs yet"}
-      actions={open ? <Badge tone="ok"><span className="live-dot" aria-hidden="true">●</span>live</Badge> : <Badge tone="idle">history</Badge>}
+      title={project.name}
+      description={open ? `${project.run?.orchestrator} run ${project.run?.id} · started ${ago(project.run?.startedAt, now)}` : project.run !== null ? `last run ended ${ago(project.run.endedAt, now)} (${project.run.endState ?? "unknown"})` : "no runs yet"}
+      actions={open ? <Badge tone="ok"><span className="size-1.5 rounded-full bg-current live-dot" aria-hidden="true" />Live</Badge> : <Badge tone="idle">History</Badge>}
     >
-      <div className="space-y-3">
+      <div className="space-y-4">
         <ProjectProgress project={project} now={now} />
+        <div>
+          <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-faint"><Cpu className="size-3" aria-hidden="true" />Execution timeline</div>
+          <ProjectTimeline project={project} now={now} />
+        </div>
         <Hierarchy project={project} now={now} />
         <RawEvents project={project} />
       </div>
@@ -474,11 +469,11 @@ export function RawEvents({ project }: { project: ProjectActivity }): React.Reac
   if (history.length === 0) return null;
   return (
     <details>
-      <summary className="cursor-pointer text-2xs text-muted">Orchestrator action log ({history.length} latest, newest first) · full raw events on the Orchestrators and Logs pages</summary>
-      <ol className="mt-1 max-h-64 overflow-auto rounded border border-line bg-panel p-2">
+      <summary className="cursor-pointer text-2xs text-muted">Raw orchestrator action log ({history.length} latest)</summary>
+      <ol className="mt-1 max-h-64 overflow-auto rounded-md border border-line bg-panel p-2">
         {[...history].reverse().map((action, index) => (
           <li key={index} className="flex gap-2 font-mono text-2xs">
-            <span className={action.status === "failed" ? "text-bad" : "text-muted"}>{statusGlyph(action.status)}</span>
+            <span className={action.status === "failed" ? "text-bad" : "text-faint"}>{action.status === "running" ? "▸" : action.status === "failed" ? "✕" : "✓"}</span>
             <span className="w-24 shrink-0 text-muted">{KIND_TEXT[action.kind]}</span>
             <span className="min-w-0 truncate text-fg" title={action.text}>{action.text}</span>
           </li>
@@ -488,36 +483,18 @@ export function RawEvents({ project }: { project: ProjectActivity }): React.Reac
   );
 }
 
-/** Re-render once a second for relative times without refetching. */
-export function useNow(): number {
-  const { state } = useStreamContext();
-  // The stream hook already ticks a 1 s clock; derive `now` from it when present.
-  return state.lastTickAt === null ? Date.now() : Math.max(Date.now(), Date.parse(state.lastTickAt));
-}
-
 /** Orchestrators page: one card per project's latest orchestrator run, open runs first. */
 export function OrchestratorCards({ projectId }: { projectId: string | null }): React.ReactElement {
   const activity = useActivity(projectId);
   const now = useNow();
   const agents = activity.projects.flatMap((project) => (project.orchestrator === null ? [] : [{ project, agent: project.orchestrator }]));
   return (
-    <Panel
-      title="Orchestrator activity"
-      description="Latest run per project, classified from its recorded events. Expand a card for its action history."
-      unavailable={activity.error ?? undefined}
-      isEmpty={activity.loaded && agents.length === 0}
-      empty="No orchestrator runs recorded."
-    >
-      <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
+    <Panel title="Live orchestrators" description="Latest run per project, classified deterministically from its recorded events." unavailable={activity.error ?? undefined} isEmpty={activity.loaded && agents.length === 0} empty="No orchestrator runs recorded.">
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
         {agents.map(({ project, agent }) => (
-          <div key={agent.id} className="min-w-0 space-y-1">
-            <AgentCard agent={agent} now={now} defaultOpen={false} />
-            {project.workers.length > 0 ? (
-              <p className="pl-1 text-2xs text-muted">
-                {project.workers.filter((w) => w.liveness !== "finished" && w.liveness !== "disconnected").length} running ·{" "}
-                {project.workers.length} launched in this run — see Workers
-              </p>
-            ) : null}
+          <div key={agent.id} className="min-w-0 space-y-1.5">
+            <AgentCard agent={agent} now={now} />
+            <p className="pl-1 text-2xs text-muted">{project.workers.filter(isLive).length} running · {project.workers.length} launched in this run</p>
           </div>
         ))}
       </div>
@@ -525,34 +502,32 @@ export function OrchestratorCards({ projectId }: { projectId: string | null }): 
   );
 }
 
-/** Workers page: worker cards grouped under their parent orchestrator run. */
+/** Workers page: active worker cards per project with a timeline; history collapsed. */
 export function WorkerCards({ projectId }: { projectId: string | null }): React.ReactElement {
   const activity = useActivity(projectId);
   const now = useNow();
   const groups = activity.projects.filter((project) => project.workers.length > 0);
   return (
-    <Panel
-      title="DeepSeek worker activity"
-      description="Workers launched by each project's latest run. Task links and lifecycle stages are shown only with recorded evidence."
-      unavailable={activity.error ?? undefined}
-      isEmpty={activity.loaded && groups.length === 0}
-      empty="No worker launched by the latest run of any project."
-    >
-      <div className="space-y-3">
+    <Panel title="Live workers" description="Workers launched by each project's latest run. Task links and stages appear only with recorded evidence." unavailable={activity.error ?? undefined} isEmpty={activity.loaded && groups.length === 0} empty="No worker launched by the latest run of any project.">
+      <div className="space-y-5">
         {groups.map((project) => {
-          const live = project.workers.filter((w) => w.liveness !== "finished" && w.liveness !== "disconnected");
+          const active = project.workers.filter(isLive);
+          const history = project.workers.filter((w) => !isLive(w));
           return (
-            <section key={project.id} aria-label={`${project.name} workers`} className="space-y-2">
+            <section key={project.id} aria-label={`${project.name} workers`} className="space-y-3">
               <div className="flex flex-wrap items-center gap-2 text-2xs text-muted">
-                <span className="font-semibold text-fg">{project.name}</span>
-                <span>parent: {project.orchestrator?.name ?? "—"} · run {project.run?.id ?? "—"}</span>
-                {live.length > 1 ? <Badge tone="neutral">{live.length} in parallel</Badge> : null}
+                <span className="text-xs font-semibold text-fg">{project.name}</span>
+                <span>parent: {project.orchestrator?.name ?? "—"}</span>
+                {active.length > 1 ? <Badge tone="neutral">{active.length} in parallel</Badge> : null}
               </div>
-              <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
-                {[...live, ...project.workers.filter((w) => !live.includes(w))].map((worker) => (
-                  <AgentCard key={worker.id} agent={worker} now={now} />
-                ))}
-              </div>
+              <ProjectTimeline project={project} now={now} />
+              {active.length > 0 ? <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">{active.map((w) => <AgentCard key={w.id} agent={w} now={now} />)}</div> : <p className="text-2xs text-muted">No worker running.</p>}
+              {history.length > 0 ? (
+                <details>
+                  <summary className="cursor-pointer text-2xs text-muted">Completed, failed and interrupted ({history.length})</summary>
+                  <div className="mt-2 grid grid-cols-1 gap-3 xl:grid-cols-2">{history.map((w) => <AgentCard key={w.id} agent={w} now={now} />)}</div>
+                </details>
+              ) : null}
             </section>
           );
         })}

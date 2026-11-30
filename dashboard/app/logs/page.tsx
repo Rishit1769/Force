@@ -1,4 +1,6 @@
 "use client";
+import { LogsInsights } from "@/components/insights";
+import { SquareTerminal as PageIcon } from "lucide-react";
 
 import Link from "next/link";
 import { orUnavailable, setQueryParam, useApi, useQueryParam } from "@/lib/api";
@@ -186,6 +188,7 @@ export default function LogsPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Logs"
         subtitle="run event + stderr tails and the SSE tick stream · already redacted by the server"
         actions={
@@ -196,6 +199,7 @@ export default function LogsPage(): React.ReactElement {
           )
         }
       />
+      <div className="mb-6"><LogsInsights /></div>
       <Stack>
         <ProjectPicker param="project" value={projectId} placeholder="Select a project…" label="Project" onChange={(id) => {
           setQueryParam("project", id);

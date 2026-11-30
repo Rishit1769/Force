@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { homedir } from "node:os";
@@ -35,6 +36,11 @@ import {
 import { BASE_CSP, DASHBOARD_REVISION, htmlPolicy, loadDashboardBuild, type DashboardBuild } from "./dashboardBuild.ts";
 import { readPlan } from "../core/plan.ts";
 import { buildActivity, type ProjectActivity } from "./activity.ts";
+import {
+  activityKinds, blockerMetrics, concurrency, gitStats, hermesLogEntries, orchestratorRecords, planSummaries,
+  telemetrySeries, usageMetrics, verificationRows, windowOf, workerRecords,
+} from "./metrics.ts";
+import { parsePs } from "../core/telemetry.ts";
 import { committedHead } from "../core/verification.ts";
 import { readSpec, type Spec } from "../core/spec.ts";
 
@@ -339,6 +345,105 @@ function activityFor(ctx: ApiContext, reg: Registry | null, projects: Project[])
   return data;
 }
 
+const METRICS_CACHE_MS = 10_000;
+const metricsCache = new Map<string, { at: number; body: unknown }>();
+
+function earliestOf(records: { start: number }[]): number | null {
+  return records.reduce<number | null>((m, r) => (m === null || r.start < m ? r.start : m), null);
+}
+
+function computeMetrics(ctx: ApiContext, reg: Registry | null, name: string, projects: Project[], projectId: string | null, range: string | null, url: URL): unknown {
+  if (reg === null) throw new Error("registry unavailable");
+  const hermesHome = hermesHomeOf(ctx);
+  const telemetryFile = join(ctx.forceHome, "telemetry.db");
+  const redact = ctx.redactor();
+  switch (name) {
+    case "usage": {
+      const pick = (k: string): string | null => { const v = url.searchParams.get(k); return v === null || v === "" || v === "all" ? null : v; };
+      const [source, kind, model, provider] = [pick("source"), pick("kind"), pick("model"), pick("provider")];
+      const allRecords = [...workerRecords(hermesHome, projects), ...orchestratorRecords(reg, projects)];
+      const records = allRecords.filter((r) => (source === null || r.source === source) && (kind === null || r.kind === kind)
+        && (model === null || r.model === model) && (provider === null || r.provider === provider));
+      const win = windowOf(range, earliestOf(allRecords));
+      const tele = telemetrySeries(telemetryFile, win);
+      return {
+        ...usageMetrics(records, win),
+        facets: {
+          models: [...new Set(allRecords.map((r) => r.model).filter((m): m is string => m !== null))].sort(),
+          providers: [...new Set(allRecords.map((r) => r.provider).filter((m): m is string => m !== null))].sort(),
+        },
+        concurrency: concurrency(records, win),
+        quota: tele.available ? { series: tele.quota, latest: tele.quotaLatest, collectorStartedAt: tele.collectorStartedAt } : null,
+        quotaNow: guarded("usage", () => usageWindows()),
+      };
+    }
+    case "system": {
+      const win = windowOf(range, null);
+      let processes: ReturnType<typeof parsePs> = [];
+      try { processes = parsePs(execFileSync("ps", ["-axo", "pid=,pcpu=,rss=,command="], { encoding: "utf8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 })); } catch { processes = []; }
+      return {
+        window: win,
+        telemetry: telemetrySeries(telemetryFile, win),
+        processes: processes.map((p) => ({ pid: p.pid, cpu: p.cpu, rssBytes: p.rssKb * 1024, group: p.group, command: redact(p.command.slice(0, 200)) })),
+        dashboard: { pid: process.pid, rssBytes: process.memoryUsage().rss, heapUsedBytes: process.memoryUsage().heapUsed, cpuUserMs: process.cpuUsage().user / 1000, cpuSystemMs: process.cpuUsage().system / 1000, uptimeSec: process.uptime() },
+        telemetryDbBytes: (() => { let n = 0; for (const f of ["", "-wal", "-shm"]) { try { n += statSync(telemetryFile + f).size; } catch { /* missing */ } } return n; })(),
+      };
+    }
+    case "git": {
+      const commitDates = new Map<string, string>();
+      const plans = planSummaries(ctx.forceHome, projects, commitDates);
+      const verified = new Map(plans.map((p) => [p.projectId, new Set(p.phases.flatMap((ph) => ph.tasks.filter((t) => t.state === "verified").flatMap((t) => t.commits)))]));
+      const commits = gitStats(projects, verified);
+      const win = windowOf(range, earliestOf(commits.map((c) => ({ start: Date.parse(c.date) }))));
+      return { window: win, commits: commits.filter((c) => Date.parse(c.date) >= win.from).slice(0, 500) };
+    }
+    case "plans": {
+      const commitDates = new Map<string, string>();
+      for (const c of gitStats(projects, new Map())) commitDates.set(c.hash, c.date);
+      return { plans: planSummaries(ctx.forceHome, projects, commitDates) };
+    }
+    case "tests": {
+      const rows = verificationRows(reg, projectId);
+      const win = windowOf(range, earliestOf(rows.map((r) => ({ start: Date.parse(r.at) }))));
+      return { window: win, rows: rows.filter((r) => Date.parse(r.at) >= win.from).map((r) => ({ ...r, command: redact(r.command), summary: r.summary === null ? null : redact(r.summary) })) };
+    }
+    case "blockers": {
+      const data = blockerMetrics(reg, projectId);
+      return { ...data, incidents: data.incidents.map((i) => ({ ...i, reason: i.reason === null ? null : redact(i.reason) })) };
+    }
+    case "logs": {
+      const entries = hermesLogEntries(hermesHome, redact);
+      const win = windowOf(range, entries.find((e) => e.t !== null)?.t ?? null);
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      const level = url.searchParams.get("level") ?? "";
+      const scopedEntries = entries.filter((e) => e.t !== null && e.t >= win.from);
+      const histogram = new Map<number, Record<string, number>>();
+      for (let t = win.from; t <= win.to; t += win.bucketMs) histogram.set(t, { t });
+      for (const e of scopedEntries) {
+        const b = Math.floor(((e.t as number) - win.from) / win.bucketMs) * win.bucketMs + win.from;
+        const row = histogram.get(b);
+        if (row !== undefined) row[e.level] = (row[e.level] ?? 0) + 1;
+      }
+      const levels: Record<string, number> = {};
+      for (const e of scopedEntries) levels[e.level] = (levels[e.level] ?? 0) + 1;
+      const filtered = scopedEntries.filter((e) => (level === "" || e.level === level) && (q === "" || e.message.toLowerCase().includes(q) || e.logger.toLowerCase().includes(q)));
+      return { window: win, histogram: [...histogram.values()], levels, total: scopedEntries.length, matched: filtered.length, entries: filtered.slice(-400).reverse() };
+    }
+    case "orchestrators": {
+      const records = orchestratorRecords(reg, projects);
+      const win = windowOf(range, earliestOf(records));
+      return { window: win, runs: activityKinds(reg, projects).filter((r) => Date.parse(r.start) >= win.from || r.end === null) };
+    }
+    case "lanes": {
+      const win = windowOf(range, null);
+      const tele = telemetrySeries(telemetryFile, win);
+      return { window: win, telemetry: tele.available ? { laneContext: tele.laneContext, laneEvents: tele.laneEvents, collectorStartedAt: tele.collectorStartedAt } : null };
+    }
+    default:
+      throw new Error(`unknown metric ${name}`);
+  }
+}
+
 function buildSnapshot(ctx: ApiContext, filter: string): Snapshot {
   const reg = ctx.registry();
   const projects = ctx.projects().filter(
@@ -520,7 +625,7 @@ export function createServer(options: ApiOptions): Server {
     tick();
     const ticker = setInterval(tick, streamIntervalMs);
     const pinger = setInterval(() => {
-      if (!res.writableEnded && !res.writableNeedDrain) res.write(": ping\n\n");
+      if (!res.writableEnded && !res.writableNeedDrain) res.write(`event: ping\ndata: {"at":"${new Date().toISOString()}"}\n\n`);
     }, heartbeatMs);
     let cleaned = false;
     const cleanup = (): void => {
@@ -562,6 +667,24 @@ export function createServer(options: ApiOptions): Server {
 
     if (segments[1] === "stream" && segments.length === 2) {
       handleStream(req, res, url);
+      return;
+    }
+
+    if (segments[1] === "metrics" && segments.length === 3) {
+      const name = segments[2];
+      const filter = projectOf(reg, url.searchParams.get("project"));
+      const scoped = filter === undefined ? ctx.projects() : [filter];
+      const range = url.searchParams.get("range");
+      const key = `${name}|${range}|${filter?.id ?? "all"}|${["q", "level", "source", "kind", "model", "provider"].map((k) => url.searchParams.get(k) ?? "").join("|")}`;
+      const hit = metricsCache.get(key);
+      if (hit !== undefined && Date.now() - hit.at < METRICS_CACHE_MS) {
+        reply(200, hit.body);
+        return;
+      }
+      const body = guarded(`metrics.${name}`, () => srcAvailable(computeMetrics(ctx, reg, name, scoped, filter?.id ?? null, range, url), new Date().toISOString()));
+      metricsCache.set(key, { at: Date.now(), body });
+      if (metricsCache.size > 200) metricsCache.delete(metricsCache.keys().next().value as string);
+      reply(200, body);
       return;
     }
 

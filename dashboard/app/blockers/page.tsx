@@ -1,4 +1,6 @@
 "use client";
+import { BlockersInsights } from "@/components/insights";
+import { OctagonAlert as PageIcon } from "lucide-react";
 
 import Link from "next/link";
 import { orUnavailable, useApi } from "@/lib/api";
@@ -78,6 +80,7 @@ export default function BlockersPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Approvals & blockers"
         subtitle="GET /api/blockers · display only: approve by editing the spec's status line"
         actions={
@@ -87,6 +90,7 @@ export default function BlockersPage(): React.ReactElement {
           />
         }
       />
+      <div className="mb-6"><BlockersInsights project={null} /></div>
       <div className="mb-3 flex flex-wrap gap-2">
         <Stat label="Awaiting approval" value={num(approvals.length)} tone={approvals.length > 0 ? "warn" : undefined} />
         <Stat label="Blocked" value={num(blocked.length)} tone={blocked.length > 0 ? "bad" : undefined} />

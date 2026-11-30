@@ -18,7 +18,7 @@ export function THead({
   className,
   ...props
 }: React.HTMLAttributes<HTMLTableSectionElement>): React.ReactElement {
-  return <thead className={cn("border-b border-line bg-panel-2/60", className)} {...props} />;
+  return <thead className={cn("border-b border-line bg-panel-2/40", className)} {...props} />;
 }
 
 export function TBody({
@@ -32,7 +32,7 @@ export function TR({
   className,
   ...props
 }: React.HTMLAttributes<HTMLTableRowElement>): React.ReactElement {
-  return <tr className={cn("align-top hover:bg-panel-2/50", className)} {...props} />;
+  return <tr className={cn("align-middle transition-colors hover:bg-panel-2/60", className)} {...props} />;
 }
 
 export function TH({
@@ -42,7 +42,7 @@ export function TH({
   return (
     <th
       scope="col"
-      className={cn("px-2 py-1.5 text-2xs font-medium uppercase tracking-wider text-muted", className)}
+      className={cn("px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-wider text-faint", className)}
       {...props}
     />
   );
@@ -52,5 +52,5 @@ export function TD({
   className,
   ...props
 }: React.TdHTMLAttributes<HTMLTableCellElement>): React.ReactElement {
-  return <td className={cn("px-2 py-1.5 text-fg", className)} {...props} />;
+  return <td className={cn("px-3 py-2 text-fg", className)} {...props} />;
 }

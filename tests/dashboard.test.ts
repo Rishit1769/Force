@@ -102,7 +102,7 @@ function makeBrowserStub(): { bin: string; marker: string; cleanup: () => void }
 }
 
 function envFor(home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return { ...process.env, FORCE_HOME: home, ...extra };
+  return { ...process.env, FORCE_HOME: home, FORCE_NO_TELEMETRY: "1", ...extra };
 }
 
 test("second force dashboard reports the running instance, opens the browser, exits 0", async (t) => {

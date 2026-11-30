@@ -1,4 +1,6 @@
 "use client";
+import { SystemInsights } from "@/components/insights";
+import { Activity as PageIcon } from "lucide-react";
 
 import { orUnavailable, useApi } from "@/lib/api";
 import { Grid, PageHeader, Stat, Stack } from "@/components/page";
@@ -15,6 +17,7 @@ export default function SystemPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="System"
         subtitle="GET /api/system · binaries, local execution, .env presence, registry, locks"
         actions={
@@ -24,6 +27,7 @@ export default function SystemPage(): React.ReactElement {
           />
         }
       />
+      <div className="mb-6"><SystemInsights /></div>
       <SrcGate source={src}>
         {(health) => {
           const missing = health.versions.filter((item) => item.version === null);

@@ -1,4 +1,6 @@
 "use client";
+import { LanesInsights } from "@/components/insights";
+import { Rows3 as PageIcon } from "lucide-react";
 
 import { orUnavailable, useApi } from "@/lib/api";
 import { PageHeader } from "@/components/page";
@@ -23,10 +25,12 @@ export default function LanesPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Lanes"
         subtitle="~/.local/state/ds/lanes/*.env · GET /api/lanes"
         actions={<SourceMeta at={src !== null && src.available ? src.at : null} stale={src !== null && src.available ? src.stale : undefined} />}
       />
+      <div className="mb-6"><LanesInsights /></div>
       <Source<Lane[]>
         title="Lane state files"
         description={`${lanes.length} file(s)`}

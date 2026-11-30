@@ -6,7 +6,7 @@ export function Card({
 }: React.HTMLAttributes<HTMLDivElement>): React.ReactElement {
   return (
     <div
-      className={cn("rounded-md border border-line bg-panel", className)}
+      className={cn("rounded-lg border border-line bg-panel shadow-[0_1px_0_0_rgb(255_255_255/0.02)_inset]", className)}
       {...props}
     />
   );
@@ -18,7 +18,7 @@ export function CardHeader({
 }: React.HTMLAttributes<HTMLDivElement>): React.ReactElement {
   return (
     <div
-      className={cn("flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2", className)}
+      className={cn("flex flex-wrap items-start justify-between gap-2 px-4 pt-3 pb-2", className)}
       {...props}
     />
   );
@@ -28,7 +28,7 @@ export function CardTitle({
   className,
   ...props
 }: React.HTMLAttributes<HTMLHeadingElement>): React.ReactElement {
-  return <h2 className={cn("text-xs font-semibold tracking-wide text-fg", className)} {...props} />;
+  return <h2 className={cn("text-[13px] font-semibold text-fg", className)} {...props} />;
 }
 
 export function CardDescription({
@@ -42,7 +42,7 @@ export function CardContent({
   className,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>): React.ReactElement {
-  return <div className={cn("px-3 py-2", className)} {...props} />;
+  return <div className={cn("px-4 pb-3", className)} {...props} />;
 }
 
 export function CardFooter({

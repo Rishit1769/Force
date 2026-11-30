@@ -1,4 +1,6 @@
 "use client";
+import { TaskBoard } from "@/components/insights";
+import { ListChecks as PageIcon } from "lucide-react";
 
 import { orUnavailable, useApi, useQueryParam } from "@/lib/api";
 import { Grid, PageHeader, Stat, Stack } from "@/components/page";
@@ -28,6 +30,7 @@ export default function TasksPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Tasks"
         subtitle="docs/review/briefs/*.md ↔ docs/review/runs/*.{out,log,txt} · GET /api/tasks"
         actions={
@@ -37,6 +40,7 @@ export default function TasksPage(): React.ReactElement {
           />
         }
       />
+      <div className="mb-6"><TaskBoard project={projectId} /></div>
       <Stack>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <ProjectPicker param="project" value={projectId} placeholder="All projects" label="Project filter" />

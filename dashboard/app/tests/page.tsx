@@ -1,4 +1,6 @@
 "use client";
+import { TestsInsights } from "@/components/insights";
+import { FlaskConical as PageIcon } from "lucide-react";
 
 import { orUnavailable, useApi, useQueryParam } from "@/lib/api";
 import { Grid, PageHeader, Stat, Stack } from "@/components/page";
@@ -21,6 +23,7 @@ export default function TestsPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Tests"
         subtitle="GET /api/tests/:projectId · verifications, AC matrix, PROGRESS.md evidence"
         actions={
@@ -33,6 +36,7 @@ export default function TestsPage(): React.ReactElement {
           </>
         }
       />
+      <div className="mb-6"><TestsInsights project={projectId} /></div>
       <Stack>
         {projectId === null ? (
           <Panel title="Verification" description="select a project">

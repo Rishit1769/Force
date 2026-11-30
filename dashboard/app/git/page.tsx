@@ -1,4 +1,6 @@
 "use client";
+import { GitInsights } from "@/components/insights";
+import { GitBranch as PageIcon } from "lucide-react";
 
 import { orUnavailable, useApi, useQueryParam } from "@/lib/api";
 import { Grid, PageHeader, Stat, Stack } from "@/components/page";
@@ -20,6 +22,7 @@ export default function GitPage(): React.ReactElement {
   return (
     <>
       <PageHeader
+        icon={PageIcon}
         title="Git"
         subtitle="GET /api/git/:projectId · git log -50, branch, dirty files"
         actions={
@@ -32,6 +35,7 @@ export default function GitPage(): React.ReactElement {
           </>
         }
       />
+      <div className="mb-6"><GitInsights project={projectId} /></div>
       <Stack>
         {projectId === null ? (
           <Panel title="Git activity" description="select a project">

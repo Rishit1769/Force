@@ -1,250 +1,128 @@
 "use client";
 
+import { Bot, CheckCircle2, FolderGit2, Gauge, GitCommit, LayoutDashboard, ListChecks, ShieldCheck, Workflow } from "lucide-react";
+
 import { useApi, orUnavailable } from "@/lib/api";
 import { ProjectActivityPanel, useActivity, useNow } from "@/components/agents";
-import { Grid, PageHeader, Stat, Stack } from "@/components/page";
-import { Mono, Panel, Source, SourceMeta, SrcGate, Time } from "@/components/source";
-import { StateBadge } from "@/components/state";
-import { QuotaBars } from "@/components/quota";
+import { Sparkline, compact } from "@/components/charts";
+import { CommitList, ConcurrencyChart, ProjectProgressList, QuotaRings, Section, TokenTrend, VerificationList, quotaWindows, useFilters } from "@/components/ops";
+import { EmptyState, Grid, PageHeader, Stat } from "@/components/page";
+import { Mono, Panel } from "@/components/source";
 import { Badge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from "@/components/ui/table";
-import { bytes, duration, num, percent } from "@/lib/format";
-import type { OverviewPayload, Src, UsageWindow } from "@/lib/types";
-
-function worstWindow(windows: UsageWindow[]): number | null {
-  let worst: number | null = null;
-  for (const window of windows) {
-    const raw = window.used_percent ?? window.usedPercent ?? window.used_pct ?? window.percent;
-    const value = percent(raw);
-    if (value === null) continue;
-    if (worst === null || value > worst) worst = value;
-  }
-  return worst;
-}
+import { bytes, ago } from "@/lib/format";
+import { useMetric, type GitPayload, type PlansPayload, type TestsPayload, type UsagePayload } from "@/lib/metrics";
+import type { OverviewPayload, Src } from "@/lib/types";
 
 export default function OverviewPage(): React.ReactElement {
-  const state = useApi<Src<OverviewPayload>>("/api/overview", 5000);
-  const activity = useActivity();
+  const { range, project, toolbar } = useFilters("24h");
+  const overview = orUnavailable(useApi<Src<OverviewPayload>>("/api/overview", 10_000));
+  const usage = useMetric<UsagePayload>("usage", { range, project });
+  const plans = useMetric<PlansPayload>("plans", { project }, 60_000);
+  const git = useMetric<GitPayload>("git", { range, project }, 60_000);
+  const tests = useMetric<TestsPayload>("tests", { range: "all", project }, 60_000);
+  const activity = useActivity(project);
   const now = useNow();
-  const liveProjects = activity.projects.filter((project) => project.run !== null && project.run.endedAt === null);
-  const src = orUnavailable(state);
-  const meta: { at: string | null; stale: boolean | undefined } =
-    src !== null && src.available ? { at: src.at, stale: src.stale } : { at: null, stale: undefined };
+
+  const data = overview !== null && overview.available ? overview.data : null;
+  const total = data === null ? 0 : Object.values(data.countsByState).reduce((a, b) => a + b, 0);
+  const running = activity.projects.filter((p) => p.run !== null && p.run.endedAt === null);
+  const planList = plans.data?.plans ?? null;
+  const tasksVerified = planList?.reduce((n, p) => n + p.tasksVerified, 0) ?? null;
+  const tasksTotal = planList?.reduce((n, p) => n + p.tasks, 0) ?? null;
+  const reqCovered = planList?.reduce((n, p) => n + p.requirementsCovered, 0) ?? null;
+  const reqTotal = planList?.reduce((n, p) => n + p.requirements, 0) ?? null;
+  const windows = quotaWindows(usage.data);
+  const worst = windows.reduce<number | null>((m, w) => (w.usedPercent === null ? m : m === null ? w.usedPercent : Math.max(m, w.usedPercent)), null);
 
   return (
     <>
-      <PageHeader
-        title="Overview"
-        subtitle="GET /api/overview · polled every 5 s · SSE stream for liveness"
-        actions={<SourceMeta at={meta.at} stale={meta.stale} />}
-      />
-      <SrcGate source={src}>
-        {(data) => {
-          const states = Object.entries(data.countsByState).sort((a, b) => a[0].localeCompare(b[0]));
-          const total = states.reduce((acc, [, count]) => acc + count, 0);
-          const worst = data.usage.available ? worstWindow(data.usage.data.windows) : null;
-          return (
-            <Stack>
-              <Grid columns={4}>
-                <Stat
-                  label="Projects"
-                  value={num(total)}
-                  hint={states.map(([s, c]) => `${s} ${c}`).join(" · ") || "none registered"}
-                />
-                <Stat
-                  label="Running orchestrators"
-                  value={num(data.runningRuns.length)}
-                  hint={data.runningRuns[0]?.id ?? "none open"}
-                  tone={data.runningRuns.length > 0 ? "accent" : undefined}
-                />
-                <Stat
-                  label="Active workers"
-                  value={num(data.activeWorkerCount)}
-                  hint="cwd inside a registered repo"
-                  tone={data.activeWorkerCount > 0 ? "accent" : undefined}
-                />
-                <Stat
-                  label="Quota (worst window)"
-                  value={worst === null ? "—" : `${Math.round(worst)}%`}
-                  hint={data.usage.available ? "opencode-go" : "usage unavailable"}
-                  tone={worst === null ? undefined : worst >= 90 ? "bad" : worst > 70 ? "warn" : "ok"}
-                />
-              </Grid>
+      <PageHeader icon={LayoutDashboard} title="Overview" subtitle="Live operations across every registered project" actions={toolbar} />
+      <div className="space-y-6">
+        <Grid columns={4} className="xl:grid-cols-6">
+          <Stat icon={FolderGit2} label="Projects" value={total} hint={running.length > 0 ? `${running.length} running` : "none running"} tone={running.length > 0 ? "accent" : undefined} />
+          <Stat icon={Workflow} label="Orchestrators" value={data?.runningRuns.length ?? "—"} hint="running now" />
+          <Stat icon={Bot} label="Active workers" value={data?.activeWorkerCount ?? "—"} hint={`peak ${Math.max(0, ...(usage.data?.concurrency.map((c) => c.workers) ?? [0]))} in range`}
+            spark={usage.data !== null ? <Sparkline data={usage.data.concurrency as unknown as Record<string, number>[]} dataKey="workers" color="var(--color-c2)" /> : undefined} />
+          <Stat icon={ListChecks} label="Tasks verified" value={tasksVerified === null ? "—" : `${tasksVerified}/${tasksTotal}`} hint="from implementation plans" tone="ok" />
+          <Stat icon={CheckCircle2} label="Requirements" value={reqCovered === null ? "—" : `${reqCovered}/${reqTotal}`} hint="covered by verified tasks" />
+          <Stat icon={Gauge} label="Tokens in range" value={compact(usage.data?.totals.total ?? null)} hint={worst === null ? "quota unavailable" : `quota worst window ${Math.round(worst)}%`}
+            tone={worst !== null && worst >= 90 ? "bad" : undefined}
+            spark={usage.data !== null ? <Sparkline data={usage.data.series as unknown as Record<string, number>[]} dataKey="total" /> : undefined} />
+        </Grid>
 
-              <section aria-label="Live agent activity" className="space-y-3">
-                <h2 className="text-xs font-semibold text-fg">
-                  Live agent activity{" "}
-                  <span className="font-normal text-muted">· orchestrators and DeepSeek workers, from recorded events only</span>
-                </h2>
-                {liveProjects.length === 0 ? (
-                  <Panel title="No running project" description="Agent cards appear here while a force claude / force codex run is open.">
-                    {activity.projects.filter((project) => project.run !== null).slice(0, 1).map((project) => (
-                      <p key={project.id} className="text-2xs text-muted">
-                        Latest: {project.name} · run {project.run?.id} ended {project.run?.endState ?? "unknown"}. See Orchestrators for history.
-                      </p>
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
+          <div className="xl:col-span-2"><TokenTrend usage={usage.data} loading={usage.loading} unavailable={usage.unavailable} /></div>
+          <QuotaRings usage={usage.data} loading={usage.loading} />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <ConcurrencyChart usage={usage.data} loading={usage.loading} />
+          <ProjectProgressList plans={planList} loading={plans.loading} />
+        </div>
+
+        <Section title="Live agent activity">
+          {running.length === 0 ? (
+            <Panel title="No project is running">
+              <EmptyState icon={Workflow} title="Agent cards appear while a force claude / force codex run is open">
+                {activity.projects.find((p) => p.run !== null)?.run !== undefined
+                  ? `Latest run ended ${ago(activity.projects.find((p) => p.run !== null)?.run?.endedAt ?? null, now)}. History is on Orchestrators and Workers.`
+                  : undefined}
+              </EmptyState>
+            </Panel>
+          ) : running.map((p) => <ProjectActivityPanel key={p.id} project={p} now={now} />)}
+        </Section>
+
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <Panel title="Recent commits" description="Across registered repositories · verified = cited by a verified plan task" actions={<GitCommit className="size-4 text-faint" aria-hidden="true" />}>
+            {git.data !== null ? <CommitList commits={git.data.commits} now={now} /> : <p className="text-2xs text-muted">{git.unavailable ?? "Loading…"}</p>}
+          </Panel>
+          <Panel title="Verification results" description="FORCE independent checks, newest first" actions={<ShieldCheck className="size-4 text-faint" aria-hidden="true" />}>
+            {tests.data !== null ? <VerificationList rows={tests.data.rows} now={now} /> : <p className="text-2xs text-muted">{tests.unavailable ?? "Loading…"}</p>}
+          </Panel>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <Panel title="System health" description="Binaries, execution mode and registry">
+            {data === null ? <p className="text-2xs text-muted">{overview !== null && !overview.available ? overview.reason : "Loading…"}</p> : data.health.available ? (() => {
+              const health = data.health.data;
+              const missing = health.versions.filter((item) => item.version === null);
+              return (
+                <div className="space-y-2 text-xs">
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge tone={missing.length === 0 ? "ok" : "warn"}>{health.versions.length - missing.length}/{health.versions.length} binaries</Badge>
+                    <Badge tone="neutral">local host execution</Badge>
+                    <Badge tone={health.mainEnvPresent ? "ok" : "warn"}>Hermes .env {health.mainEnvPresent ? "present" : "missing"}</Badge>
+                    {health.staleLocks.length > 0 ? <Badge tone="bad">{health.staleLocks.length} stale locks</Badge> : null}
+                  </div>
+                  <p className="text-2xs text-muted">FORCE registry {bytes(health.forceDbSize)} · {health.collectorErrors.length === 0 ? "no collector errors" : `${health.collectorErrors.length} collector errors`}</p>
+                  <ul className="grid grid-cols-1 gap-x-4 text-2xs text-muted sm:grid-cols-2">
+                    {health.versions.map((v) => <li key={v.name} className="truncate"><span className="text-fg">{v.name}</span> · {v.version ?? "missing"}</li>)}
+                  </ul>
+                </div>
+              );
+            })() : <p className="text-2xs text-muted">{data.health.reason}</p>}
+          </Panel>
+          <Panel title="Latest collector errors" description="Newest 10" isEmpty={data !== null && data.latestErrors.length === 0} empty="No collector errors recorded." bodyClassName="p-0">
+            {data !== null && data.latestErrors.length > 0 ? (
+              <TableWrap>
+                <Table>
+                  <THead><TR><TH>Source</TH><TH>Message</TH><TH className="text-right">When</TH></TR></THead>
+                  <TBody>
+                    {data.latestErrors.map((error, index) => (
+                      <TR key={`${error.source}-${error.at}-${index}`}>
+                        <TD><Mono>{error.source}</Mono></TD>
+                        <TD className="max-w-80 truncate" title={error.message}>{error.message}</TD>
+                        <TD className="text-right text-muted">{ago(error.at, now)}</TD>
+                      </TR>
                     ))}
-                  </Panel>
-                ) : (
-                  liveProjects.map((project) => <ProjectActivityPanel key={project.id} project={project} now={now} />)
-                )}
-              </section>
-
-              <Grid columns={3}>
-                <Panel
-                  title="Projects by state"
-                  description="registry counts"
-                  {...meta}
-                  isEmpty={states.length === 0}
-                  empty="No projects registered yet."
-                  bodyClassName="p-0"
-                >
-                  <TableWrap>
-                    <Table>
-                      <THead>
-                        <TR>
-                          <TH>State</TH>
-                          <TH className="text-right">Count</TH>
-                        </TR>
-                      </THead>
-                      <TBody>
-                        {states.map(([state, count]) => (
-                          <TR key={state}>
-                            <TD>
-                              <StateBadge state={state} />
-                            </TD>
-                            <TD className="dash-numeric text-right">{num(count)}</TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </TableWrap>
-                </Panel>
-
-                <Panel
-                  title="Running orchestrators"
-                  description="runs with ended_at IS NULL"
-                  {...meta}
-                  isEmpty={data.runningRuns.length === 0}
-                  empty="No orchestrator run is currently open."
-                  bodyClassName="p-0"
-                >
-                  <TableWrap>
-                    <Table>
-                      <THead>
-                        <TR>
-                          <TH>Run</TH>
-                          <TH>Project</TH>
-                          <TH>Started</TH>
-                          <TH className="text-right">Elapsed</TH>
-                        </TR>
-                      </THead>
-                      <TBody>
-                        {data.runningRuns.map((run) => (
-                          <TR key={run.id}>
-                            <TD>
-                              <Mono>{run.id}</Mono>
-                            </TD>
-                            <TD>
-                              <Mono className="text-muted">{run.projectId}</Mono>
-                            </TD>
-                            <TD>
-                              <Time value={run.startedAt} />
-                            </TD>
-                            <TD className="dash-numeric text-right">{duration(run.startedAt, null)}</TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </TableWrap>
-                </Panel>
-
-                <Source
-                  title="Quota windows"
-                  description="hermes usage --provider opencode-go"
-                  source={data.usage}
-                  isEmpty={(usage) => usage.windows.length === 0}
-                  empty="No quota windows reported."
-                >
-                  {(usage) => <QuotaBars data={usage} />}
-                </Source>
-
-                <Source title="Health summary" description="binaries, local execution, registry" source={data.health}>
-                  {(health) => {
-                    const missing = health.versions.filter((item) => item.version === null);
-                    return (
-                      <div className="flex flex-col gap-1.5 text-xs">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge tone={missing.length === 0 ? "ok" : "warn"}>
-                            {health.versions.length - missing.length}/{health.versions.length} binaries
-                          </Badge>
-                          <Badge tone="neutral">local host</Badge>
-                          <Badge tone={health.mainEnvPresent ? "ok" : "warn"}>.env</Badge>
-                          {health.staleLocks.length > 0 ? (
-                            <Badge tone="bad">{health.staleLocks.length} stale locks</Badge>
-                          ) : null}
-                        </div>
-                        <div className="text-2xs text-muted">
-                          FORCE db {bytes(health.forceDbSize)} ·{" "}
-                          {health.collectorErrors.length === 0
-                            ? "no collector errors"
-                            : `${health.collectorErrors.length} collector errors`}
-                        </div>
-                        <ul className="flex flex-col gap-0.5 text-2xs text-muted">
-                          {health.projects.length === 0 ? (
-                            <li>No registered projects.</li>
-                          ) : (
-                            health.projects.map((project) => (
-                              <li key={project.id} className="truncate">
-                                {project.name}: {project.execution}
-                              </li>
-                            ))
-                          )}
-                        </ul>
-                      </div>
-                    );
-                  }}
-                </Source>
-
-                <Panel
-                  title="Latest collector errors"
-                  description="collector_errors, newest 10"
-                  {...meta}
-                  isEmpty={data.latestErrors.length === 0}
-                  empty="No collector errors recorded."
-                  bodyClassName="p-0"
-                >
-                  <TableWrap>
-                    <Table>
-                      <THead>
-                        <TR>
-                          <TH>Source</TH>
-                          <TH>Message</TH>
-                          <TH className="text-right">At</TH>
-                        </TR>
-                      </THead>
-                      <TBody>
-                        {data.latestErrors.map((error, index) => (
-                          <TR key={`${error.source}-${error.at}-${index}`}>
-                            <TD>
-                              <Mono>{error.source}</Mono>
-                            </TD>
-                            <TD className="max-w-64 truncate" title={error.message}>
-                              {error.message}
-                            </TD>
-                            <TD className="text-right">
-                              <Time value={error.at} />
-                            </TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </TableWrap>
-                </Panel>
-              </Grid>
-            </Stack>
-          );
-        }}
-      </SrcGate>
+                  </TBody>
+                </Table>
+              </TableWrap>
+            ) : null}
+          </Panel>
+        </div>
+      </div>
     </>
   );
 }
