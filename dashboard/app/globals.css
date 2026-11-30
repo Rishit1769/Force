@@ -42,7 +42,7 @@
 
 :root {
   --glass-radius: 20px;
-  --glass-fill: linear-gradient(145deg, #423a32b8, #26221dc9 78%);
+  --glass-fill: linear-gradient(145deg, #32241e9c, #211914b8 78%);
   --glass-shadow: 0 15px 36px #08060466, inset 0 1px #fff0db14;
   --graph-grid: #dfc7a642;
   --overlay-fill: #2c251fee;
@@ -61,16 +61,24 @@
   }
 
   body {
-    background:
-      radial-gradient(ellipse 820px 640px at 7% 0, #433022 0%, transparent 74%),
-      radial-gradient(ellipse 780px 600px at 63% -65px, #6b4a2b 0%, transparent 78%),
-      radial-gradient(ellipse 720px 620px at 100% 580px, #263331 0%, transparent 78%),
-      var(--color-ink);
+    isolation: isolate;
+    background-color: var(--color-ink);
     color: var(--color-fg);
     font-family: var(--font-sans);
     font-size: 14px;
     line-height: 1.45;
     -webkit-font-smoothing: antialiased;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    z-index: -1;
+    inset: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(180deg, #190e0bd1, #1d100a9e 44%, #120a0770),
+      url("/images/sunset-yellow.jpeg") center center / cover no-repeat;
   }
 
   a {
@@ -184,12 +192,12 @@
   .glass-nav {
     top: var(--shell-gap);
     height: calc(100dvh - 2 * var(--shell-gap));
-    background: linear-gradient(155deg, #3d3630dc, #211e1bd9 65%);
+    background: linear-gradient(155deg, #3b2d26c7, #221a17cd 65%);
   }
   .glass-topbar {
     position: sticky;
     top: var(--shell-gap);
-    background: linear-gradient(115deg, #332d27e6, #24221edf);
+    background: linear-gradient(115deg, #34251dd4, #261c18cf);
   }
   .glass-tooltip {
     border: 1px solid var(--color-line-2);
