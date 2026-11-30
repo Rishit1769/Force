@@ -2,18 +2,20 @@
 import { WorkerEfficiency } from "@/components/worker-efficiency";
 
 import Link from "next/link";
-import { useState } from "react";
-import { ArrowLeft, Workflow } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import { Activity, Bot, ClipboardCheck, FolderGit2, Workflow } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 
+import { agentStatus } from "@/lib/network";
 import { ProjectProgress, ProjectTimeline, useNow } from "@/components/agents";
 import { ChartCard, compact, bytesCompact, HBarChart, TimeAreaChart, TimeBarChart } from "@/components/charts";
 import { CommandNetwork } from "@/components/command-network";
-import { PageHeader } from "@/components/page";
+import { Grid, PageHeader, Stat } from "@/components/page";
 import { Panel } from "@/components/source";
 import { StateBadge } from "@/components/state";
 import { useStreamContext, useStreamFilter } from "@/components/stream-provider";
-import { useApi, useQueryParam } from "@/lib/api";
+import { useApi } from "@/lib/api";
 import { useMetric, type BlockersPayload, type TestsPayload, type UsagePayload } from "@/lib/metrics";
 import type { CompletionReceipt, ProjectActivity, Run, Src } from "@/lib/types";
 
@@ -33,7 +35,13 @@ const tokenSeries = [
 ];
 
 export default function CommandPage() {
-  const id = useQueryParam("id");
+  return <Suspense fallback={<PageHeader icon={Workflow} title="Project command centre" subtitle="Loading project…" />}>
+    <CommandRoute />
+  </Suspense>;
+}
+
+function CommandRoute() {
+  const id = useSearchParams().get("id");
   return id && /^[a-f0-9]{12}$/.test(id) ? <ProjectCommand key={id} id={id} /> :
     <div><Link href="/projects" className="text-accent">Projects</Link><p className="mt-4 text-muted">Select a registered project to open its command centre.</p></div>;
 }
@@ -54,24 +62,31 @@ function ProjectCommand({ id }: { id: string }) {
     live.run.id === baseline.run.id && baseline.run.endedAt === null)) ? live : baseline;
   const historical = history.data?.available ? history.data.data.activity : null;
   const project = runId ? (historical?.run?.id === runId ? historical : null) : latest;
-  const error = runId ? history.error : meta.error ?? (meta.data && !meta.data.available ? meta.data.reason : null);
+  const error = runId ? history.error ?? (history.data && !history.data.available ? history.data.reason : null) : meta.error ?? (meta.data && !meta.data.available ? meta.data.reason : null);
 
   return <div className="min-w-0 space-y-4">
-    <Link href="/projects" className="inline-flex items-center gap-1.5 text-sm text-accent"><ArrowLeft size={15} /> Projects</Link>
-    <PageHeader icon={Workflow} title={latest?.name ?? "Project Command Centre"} subtitle={latest?.path}
-      actions={latest && <StateBadge state={latest.state} />} />
-    {latest && <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
-      <p><strong className="text-fg">Project Command Centre</strong> · {latest.orchestrator?.name ?? "No orchestrator recorded"}{latest.orchestrator?.model ? " · " + latest.orchestrator.model : ""}</p>
-      <label className="flex items-center gap-2">Run <select className="cc-control" value={runId} onChange={event => setRunId(event.target.value)}>
-        <option value="">Latest / live</option>
-        {data?.runs.map(run => <option key={run.id} value={run.id}>{run.orchestrator} · {new Date(run.startedAt).toLocaleString()} · {run.endState ?? "open"}</option>)}
-      </select></label>
-    </div>}
+    <PageHeader icon={Workflow} title={latest?.name ?? "Project command centre"} subtitle={latest ? "Project command centre · " + latest.path : undefined}
+      actions={latest && <>
+        <StateBadge state={latest.state} />
+        <Link href={`/projects?id=${encodeURIComponent(id)}`} className="force-control inline-flex items-center gap-1.5 px-2.5 text-xs hover:no-underline"><FolderGit2 size={14} aria-hidden="true" /> Records</Link>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-muted">Run
+          <select className="force-control max-w-[min(68vw,280px)] px-2" value={runId} onChange={event => setRunId(event.target.value)}>
+            <option value="">Latest / live</option>
+            {data?.runs.map(run => <option key={run.id} value={run.id}>{run.orchestrator} · {new Date(run.startedAt).toLocaleString()} · {run.endState ?? "open"}</option>)}
+          </select>
+        </label>
+      </>} />
     {error && <p role="alert" className="text-sm text-bad">{error}</p>}
     {project ? <>
+      <Grid columns={4}>
+        <Stat icon={Workflow} label="Orchestrator" value={project.orchestrator?.model ?? "—"} hint={project.orchestrator?.name ?? "No orchestrator recorded"} />
+        <Stat icon={Bot} label="Workers in view" value={project.workers.length} hint={`${project.workers.filter(worker => agentStatus(worker) === "active").length} active`} />
+        <Stat icon={ClipboardCheck} label="Verified tasks" value={project.plan ? `${project.plan.tasksVerified}/${project.plan.tasksTotal}` : "—"} hint="From the project plan" tone="ok" />
+        <Stat icon={Activity} label="Current phase" value={project.plan?.currentPhase?.id ?? "—"} hint={project.plan?.currentPhase?.description} />
+      </Grid>
+      <Panel title="Phase and task progress"><ProjectProgress project={project} now={now} /></Panel>
       <CommandNetwork key={runId || "live"} project={project} historical={Boolean(runId)} />
       <Panel title="Agent execution timeline"><ProjectTimeline project={project} now={now} />{!project.orchestrator?.startedAt && <p className="text-sm text-muted">No agent executions recorded.</p>}</Panel>
-      <Panel title="Phase and task progress"><ProjectProgress project={project} now={now} /></Panel>
       {data && <ProjectPlan data={data} project={latest ?? project} />}
       <WorkerEfficiency project={id} />
       <ProjectAnalytics id={id} resources={data?.resources ?? null} />

@@ -1,4 +1,5 @@
 "use client";
+import { ProjectLink } from "@/components/project-link";
 import { OrchestratorsInsights } from "@/components/insights";
 import { Workflow as PageIcon } from "lucide-react";
 
@@ -149,7 +150,7 @@ function RunList({ projectId }: { projectId: string | null }): React.ReactElemen
                     ) : null}
                   </TD>
                   <TD className="max-w-40 truncate" title={run.projectName}>
-                    {run.projectName}
+                    <ProjectLink id={run.projectId}>{run.projectName}</ProjectLink>
                   </TD>
                   <TD>
                     <Badge tone="neutral">{run.orchestrator}</Badge>

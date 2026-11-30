@@ -11,14 +11,14 @@ export function Table({
   className,
   ...props
 }: React.TableHTMLAttributes<HTMLTableElement>): React.ReactElement {
-  return <table className={cn("w-full border-collapse text-xs", className)} {...props} />;
+  return <table className={cn("w-full border-collapse text-xs sm:text-[13px]", className)} {...props} />;
 }
 
 export function THead({
   className,
   ...props
 }: React.HTMLAttributes<HTMLTableSectionElement>): React.ReactElement {
-  return <thead className={cn("border-b border-line bg-panel-2/40", className)} {...props} />;
+  return <thead className={cn("border-b border-line bg-panel-2/55", className)} {...props} />;
 }
 
 export function TBody({
@@ -42,7 +42,7 @@ export function TH({
   return (
     <th
       scope="col"
-      className={cn("px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-wider text-faint", className)}
+      className={cn("px-3 py-3 sm:px-5 text-left text-[10px] font-semibold uppercase tracking-wider text-faint", className)}
       {...props}
     />
   );
@@ -52,5 +52,5 @@ export function TD({
   className,
   ...props
 }: React.TdHTMLAttributes<HTMLTableCellElement>): React.ReactElement {
-  return <td className={cn("px-3 py-2 text-fg", className)} {...props} />;
+  return <td className={cn("px-3 py-3 sm:px-5 text-fg", className)} {...props} />;
 }

@@ -46,7 +46,7 @@ export function SegmentedControl({ value, onChange, options, label }: {
   value: string; onChange: (value: string) => void; options: readonly { value: string; label: string }[]; label: string;
 }): React.ReactElement {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-line-2 bg-panel p-0.5">
+    <div role="radiogroup" aria-label={label} className="force-control inline-flex flex-wrap items-center gap-0.5 p-0.5">
       {options.map((o) => (
         <button
           key={o.value}
@@ -55,8 +55,8 @@ export function SegmentedControl({ value, onChange, options, label }: {
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cn(
-            "rounded px-2 py-0.5 text-2xs font-medium transition-colors",
-            value === o.value ? "bg-panel-3 text-fg shadow-sm" : "text-muted hover:text-fg",
+            "rounded-lg px-2.5 py-1.5 text-2xs font-medium transition-colors",
+            value === o.value ? "bg-accent/22 text-fg" : "text-muted hover:text-fg",
           )}
         >
           {o.label}
@@ -79,7 +79,7 @@ export function SelectFilter({ label, value, onChange, options }: {
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="rounded-md border border-line-2 bg-panel px-2 py-1 text-2xs text-fg outline-none focus:border-accent"
+        className="force-control px-2 text-xs"
       >
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>

@@ -6,7 +6,7 @@ import {
   getBezierPath,
   type Edge, type EdgeProps, type Node, type NodeChange, type NodeProps, type ReactFlowInstance, type XYPosition,
 } from "@xyflow/react";
-import { Maximize2, Minimize2, Network, RotateCcw } from "lucide-react";
+import { Bot, Sparkles, Maximize2, Minimize2, Network, RotateCcw } from "lucide-react";
 import { activitySentence, AgentDetails, useNow } from "@/components/agents";
 import { compact } from "@/components/charts";
 import { durationMs } from "@/lib/format";
@@ -14,8 +14,8 @@ import { agentStatus, interactions, relationships, type Interaction, type Intera
 import type { AgentView, ProjectActivity } from "@/lib/types";
 
 const colors: Record<InteractionKind, string> = {
-  delegation: "#a5a7ff", acknowledgement: "#53d4ee", implementation: "#55c6a1", result: "#56e3eb",
-  review: "#de9af2", correction: "#f3b46e", retry: "#f9d36c", verification: "#9ee785",
+  delegation: "#a5a7ff", acknowledgement: "#53d4ee", implementation: "#55c6a1", result: "#72deb0",
+  review: "#f9cd87", correction: "#f3b46e", retry: "#f9d36c", verification: "#9ee785",
   failure: "#fb8195", blocker: "#ff9c81", commit: "#9eb3fd",
 };
 const names: Record<InteractionKind, string> = {
@@ -30,20 +30,28 @@ type SignalEdge = Edge<{ pulse: Interaction | null; hint: string }, "signal">;
 const NodeCard = memo(function NodeCard({ data, selected }: NodeProps<AgentNode>) {
   const { agent, pulse } = data;
   const now = useNow();
+  const status = agentStatus(agent);
   const started = agent.startedAt === null ? null : Date.parse(agent.startedAt);
-  const ended = agent.endedAt ?? (agentStatus(agent) === "active" ? null : agent.lastEventAt);
-  const elapsed = started === null ? "—" : ended === null && agentStatus(agent) !== "active"
+  const ended = agent.endedAt ?? (status === "active" ? null : agent.lastEventAt);
+  const elapsed = started === null ? "—" : ended === null && status !== "active"
     ? "—" : durationMs(Math.max(0, (ended ? Date.parse(ended) : now) - started));
   const stages = agent.stages?.filter(stage => stage.done).length;
   const token = agent.tokens;
+  const RoleIcon = agent.role === "orchestrator" ? Sparkles : Bot;
   return (
-    <div className="cc-node" data-role={agent.role} data-selected={selected} data-state={agentStatus(agent)} aria-label={agent.name}>
+    <div className="cc-node" data-role={agent.role} data-selected={selected} data-state={status === "active" ? agent.liveness : status} aria-label={agent.name}>
       <Handle type="target" position={Position.Top} isConnectable={false} />
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
       {pulse && <span key={pulse.id} className="cc-node-pulse" style={{ borderColor: colors[pulse.kind] }} />}
-      <p className="cc-role">{agent.role} <span>{agentStatus(agent)}</span></p>
-      <strong className="block truncate" title={agent.name}>{agent.name}</strong>
-      <p className="truncate text-xs text-muted">{agent.model ?? "Model unreported"} · {agent.effort ?? "—"} effort</p>
+      <p className="cc-role">
+        <span className="flex items-center gap-1.5"><RoleIcon size={13} aria-hidden="true" />{agent.role}</span>
+        <span className="flex items-center gap-1.5">
+          {agent.liveness === "active" && status === "active" && <span className="live-dot size-1.5 rounded-full bg-current" aria-hidden="true" />}
+          {status === "active" ? agent.liveness : status}
+        </span>
+      </p>
+      <strong className="block truncate text-sm" title={agent.model ?? agent.name}>{agent.model ?? agent.name}</strong>
+      <p className="truncate text-xs text-muted">{agent.provider ?? (agent.model ? agent.name : "Model unreported")}{agent.effort ? " · " + agent.effort + " effort" : ""}</p>
       <p className="mt-2 truncate text-xs" title={agent.task?.description ?? agent.objective ?? undefined}>{agent.task?.description ?? agent.runningTasks[0]?.description ?? agent.objective ?? "No task recorded"}</p>
       <p className="truncate text-xs text-muted" title={activitySentence(agent)}>{activitySentence(agent)}</p>
       <p className="mt-2 flex justify-between text-xs text-muted"><span>{elapsed}</span><span>{token ? compact(token.output) + " output tokens" : "Tokens unreported"}</span></p>
@@ -63,7 +71,7 @@ const EdgeLine = memo(function EdgeLine(props: EdgeProps<SignalEdge>) {
         <title>{props.data?.hint}</title>
         <BaseEdge path={path} markerEnd={props.markerEnd} style={props.style} interactionWidth={20} />
       </g>
-      {pulse && <circle key={pulse.id} r="4" fill={colors[pulse.kind]} pointerEvents="none">
+      {pulse && <circle key={pulse.id} r="4" fill={colors[pulse.kind]} className="cc-signal" pointerEvents="none">
         <animateMotion path={path} dur="1.05s" repeatCount="1" />
         <animate attributeName="opacity" from="1" to="0" dur="1.05s" fill="freeze" />
       </circle>}
@@ -121,14 +129,12 @@ export function CommandNetwork({ project, historical }: { project: ProjectActivi
     const unseen = events.filter(event => !seen.current.has(event.id));
     for (const event of unseen) seen.current.add(event.id);
     while (seen.current.size > 400) seen.current.delete(seen.current.values().next().value!);
-    if (initialized.current && !paused && !reduced && !historical) {
-      // Older CLIs omit timestamps on orchestrator events. Animate those only
-      // when newly observed after loading, and never replay initial history.
-      const fresh = unseen.filter(event => event.at === null || Math.abs(Date.now() - Date.parse(event.at)) < 30_000).slice(0, 8);
+    if (initialized.current && !paused && !reduced && !historical && project.run?.endedAt === null) {
+      const fresh = unseen.filter(event => event.at !== null && Math.abs(Date.now() - Date.parse(event.at)) < 30_000).slice(0, 8);
       if (fresh.length) setPulses(fresh);
     }
     initialized.current = true;
-  }, [events, paused, reduced, historical]);
+  }, [events, paused, reduced, historical, project.run?.endedAt]);
   useEffect(() => {
     if (!pulses.length) return;
     const timer = setTimeout(() => setPulses([]), 1350);
@@ -139,7 +145,7 @@ export function CommandNetwork({ project, historical }: { project: ProjectActivi
   const visibleWorkers = useMemo(() => allAgents.filter(agent => agent.role === "worker").filter(agent => status === "all" || agentStatus(agent) === status ||
     (status === "active" && (agent.id === selection?.agent || pulses.some(event => event.source === agent.id || event.target === agent.id)))), [allAgents, status, selection?.agent, pulses]);
   const count = Math.max(visibleWorkers.length, 1);
-  const radius = Math.max(315, count * 49);
+  const radius = Math.max(285, count * 48);
   const nodes = useMemo<AgentNode[]>(() => (allAgents[0] ? [allAgents[0], ...visibleWorkers] : []).map((agent, index) => {
     const angle = -Math.PI / 2 + (index - 1) * Math.PI * 2 / count;
     return {
@@ -197,11 +203,11 @@ export function CommandNetwork({ project, historical }: { project: ProjectActivi
       }
     }
   }, []);
-  const fit = () => { requestAnimationFrame(() => { void flow?.fitView({ padding: .24, duration: reduced ? 0 : 250 }); }); };
+  const fit = () => { requestAnimationFrame(() => { void flow?.fitView({ padding: .24, maxZoom: 1.1, duration: reduced ? 0 : 250 }); }); };
   return (
     <section className="cc-network-section">
-      <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
-        <h2 className="mr-auto flex items-center gap-2 text-sm font-semibold"><Network size={16} /> Agent network</h2>
+      <div className="flex flex-wrap items-center gap-2 border-b border-line p-4">
+        <h2 className="mr-auto flex items-center gap-2 text-[15px] font-semibold"><Network size={17} className="text-indigo" aria-hidden="true" /> Agent network</h2>
         <select className={buttonClass} aria-label="Agent status" value={status} onChange={event => {
           setStatus(event.target.value as typeof status); fit();
         }}>
@@ -220,12 +226,13 @@ export function CommandNetwork({ project, historical }: { project: ProjectActivi
         <ReactFlow<AgentNode, SignalEdge> nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           onInit={setFlow} onNodesChange={updateNodes} onNodeClick={(_, node) => select({ agent: node.id })}
           onEdgeClick={(_, edge) => select({ edge: edge.id })} onPaneClick={() => select(null)}
-          fitView fitViewOptions={{ padding: .24 }} minZoom={.08} maxZoom={2}
+          fitView fitViewOptions={{ padding: .24, maxZoom: 1.1 }} minZoom={.08} maxZoom={2}
           nodesConnectable={false} deleteKeyCode={null} colorMode="dark" proOptions={{ hideAttribution: true }}>
-          <Background color="#3a4257" gap={20} size={1.15} />
+          <Background color="#7185b54d" gap={21} size={1.2} />
           <Controls showInteractive={false} />
           <MiniMap<AgentNode> pannable zoomable nodeColor={node => node.data.agent.role === "orchestrator" ? "#8e8ff6" : "#51abba"} />
         </ReactFlow>
+        {fullscreen && <button className={buttonClass + " absolute top-3 right-3 z-10"} aria-label="Exit fullscreen" onClick={() => { void document.exitFullscreen().catch(() => {}); }}><Minimize2 size={16} /></button>}
         {visibleWorkers.length === 0 && <p className="cc-graph-note">{!project.orchestrator ? "No orchestration run recorded." : "No workers match this filter. Select All agents for this run’s history."}</p>}
         {(picked || selectedEdge) && <aside className="cc-inspector" aria-label="Network inspector">
           <button className={buttonClass + " float-right"} onClick={() => select(null)}>Close</button>
@@ -245,7 +252,7 @@ export function CommandNetwork({ project, historical }: { project: ProjectActivi
         </aside>}
       </div>
       <div className="cc-activity">
-        <h2 className="mb-2 text-sm font-semibold">Recorded activity</h2>
+        <h2 className="mb-3 text-sm font-semibold">Recorded activity</h2>
         {events.length === 0 ? <p className="text-xs text-muted">No activity records for this run.</p> : events.slice(0, 28).map(event => <EventLine key={event.id} event={event} label={label} />)}
       </div>
     </section>

@@ -29,7 +29,7 @@ export function Select({
         aria-label={label}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-7 max-w-56 rounded border border-line-2 bg-panel px-1.5 text-xs text-fg focus-visible:border-accent"
+        className="force-control w-[min(56vw,224px)] px-2.5 text-xs"
       >
         {placeholder !== undefined ? <option value="">{placeholder}</option> : null}
         {options.map((option) => (

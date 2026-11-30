@@ -24,7 +24,7 @@ export default function GitPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Git"
-        subtitle="GET /api/git/:projectId · git log -50, branch, dirty files"
+        subtitle="Repository state, commit history, and change activity"
         actions={
           <>
             <ProjectPicker param="id" value={projectId} placeholder="Select a project…" />

@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 
 export function Unavailable({ reason }: { reason: string }): React.ReactElement {
   return (
-    <div role="status" className="rounded border border-bad/30 bg-bad/5 px-2 py-1.5 text-xs text-bad">
+    <div role="status" className="rounded-xl border border-bad/30 bg-bad/5 px-3 py-2.5 text-xs text-bad">
       <span className="font-medium">Unavailable:</span> <span className="text-bad/90">{reason}</span>
     </div>
   );
@@ -41,7 +41,7 @@ export function SourceMeta({
 }
 
 export interface PanelProps {
-  title: string;
+  title: React.ReactNode;
   description?: string;
   /** Read time of the source behind this panel. */
   at?: string | null;
@@ -94,13 +94,13 @@ export function Panel({
           {actions}
         </div>
       </CardHeader>
-      <CardContent className={bodyClassName}>{body}</CardContent>
+      <CardContent className={cn(bodyClassName, bodyClassName === "p-0" && "sm:p-0")}>{body}</CardContent>
     </Card>
   );
 }
 
 export interface SourceProps<T> {
-  title: string;
+  title: React.ReactNode;
   description?: string;
   source: Src<T> | null;
   children: (data: T) => React.ReactNode;

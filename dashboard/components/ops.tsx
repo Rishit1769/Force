@@ -1,5 +1,6 @@
 "use client";
 /** Shared operations widgets used by Overview, Usage and Projects. */
+import { ProjectLink } from "@/components/project-link";
 import { CheckCircle2, GitCommit, XCircle } from "lucide-react";
 
 import { ChartCard, Countdown, Ring, TimeAreaChart, TimeBarChart, TimeLineChart, compact } from "@/components/charts";
@@ -47,8 +48,7 @@ export function QuotaRings({ usage, loading }: { usage: UsagePayload | null; loa
         {windows.map((w) => (
           <li key={w.label}>
             <Ring value={w.usedPercent} label={w.label} tone={w.usedPercent === null ? undefined : w.usedPercent >= 90 ? "bad" : w.usedPercent >= 70 ? "warn" : "ok"}
-              sub={w.resetsAt === null ? "reset time not reported" : undefined} />
-            {w.resetsAt !== null ? <p className="ml-[76px] -mt-5 text-2xs text-muted">resets in <span className="text-fg"><Countdown to={w.resetsAt} /></span></p> : null}
+              sub={w.resetsAt === null ? "Reset time unavailable" : <>Resets in <span className="text-fg"><Countdown to={w.resetsAt} /></span></>} />
           </li>
         ))}
       </ul>
@@ -61,8 +61,8 @@ export function TokenTrend({ usage, loading, unavailable, height = 240, bySource
   return (
     <ChartCard
       title={bySource ? "Token consumption by source" : "Token consumption"}
-      description={bySource ? "Claude, Codex and OpenCode Go (DeepSeek) per interval" : "Fresh input, cached input and output per interval"}
-      note="Interval consumption. Each session/run total is attributed to its start time (Hermes stores totals per session). Total = fresh + cached + output; reasoning is part of output and not added again."
+      description={bySource ? "Claude, Codex and OpenCode Go (DeepSeek) per interval" : "Fresh input, cache reads and writes, and output per interval"}
+      note="Interval consumption. Each session/run total is attributed to its start time (Hermes stores totals per session). Totals include fresh input, cache reads, reported cache writes, and output. Reasoning is included in output."
       loading={loading} unavailable={unavailable} empty={empty} height={height}
     >
       {usage !== null ? (
@@ -75,7 +75,7 @@ export function TokenTrend({ usage, loading, unavailable, height = 240, bySource
           : <TimeAreaChart data={usage.series} bucketMs={usage.window.bucketMs} series={[
             { key: "freshInput", label: "Fresh input", color: "var(--color-c1)" },
             { key: "cachedInput", label: "Cached input", color: "var(--color-c2)" },
-            { key: "cacheWrite", label: "Cache writes", color: "var(--color-c3)" },
+            ...(usage.totals.cacheWrite === undefined ? [] : [{ key: "cacheWrite", label: "Cache writes", color: "var(--color-c3)" }]),
             { key: "output", label: "Output", color: "var(--color-c5)" },
           ]} />
       ) : null}
@@ -83,10 +83,10 @@ export function TokenTrend({ usage, loading, unavailable, height = 240, bySource
   );
 }
 
-export function ConcurrencyChart({ usage, loading, height = 200 }: { usage: UsagePayload | null; loading: boolean; height?: number }): React.ReactElement {
+export function ConcurrencyChart({ usage, loading, unavailable, height = 200 }: { usage: UsagePayload | null; loading: boolean; unavailable?: string | null; height?: number }): React.ReactElement {
   const empty = usage !== null && usage.concurrency.every((c) => c.workers === 0 && c.orchestrators === 0);
   return (
-    <ChartCard title="Concurrent agents" description="Peak simultaneous workers and orchestrators per interval" note="Sweep over Hermes session and orchestrator run intervals; open sessions run to now." loading={loading} empty={empty} height={height}>
+    <ChartCard title="Concurrent agents" description="Peak simultaneous workers and orchestrators per interval" note="Sweep over Hermes session and orchestrator run intervals; open sessions run to now." loading={loading} unavailable={unavailable} empty={empty} height={height}>
       {usage !== null ? <TimeLineChart step data={usage.concurrency} bucketMs={usage.window.bucketMs} series={[
         { key: "workers", label: "DeepSeek workers", color: "var(--color-c2)" },
         { key: "orchestrators", label: "Orchestrators", color: "var(--color-c3)" },
@@ -107,9 +107,9 @@ export function CallsTrend({ usage, loading, height = 200 }: { usage: UsagePaylo
   );
 }
 
-export function ProjectProgressList({ plans, loading }: { plans: PlanMetric[] | null; loading: boolean }): React.ReactElement {
+export function ProjectProgressList({ plans, loading, unavailable }: { plans: PlanMetric[] | null; loading: boolean; unavailable?: string | null }): React.ReactElement {
   return (
-    <ChartCard title="Implementation progress" description="Verified plan tasks and requirement coverage" note="From each project's persistent implementation plan. A requirement is covered when a verified task cites it." loading={loading} empty={plans !== null && plans.length === 0} emptyText="No project has a valid implementation plan yet." height={Math.max(120, (plans?.length ?? 1) * 74)}>
+    <ChartCard title="Implementation progress" description="Verified plan tasks and requirement coverage" note="From each project's persistent implementation plan. A requirement is covered when a verified task cites it." loading={loading} unavailable={unavailable} empty={plans !== null && plans.length === 0} emptyText="No project has a valid implementation plan yet." height={Math.max(120, (plans?.length ?? 1) * 74)}>
       <ul className="space-y-4">
         {(plans ?? []).map((p) => {
           const t = p.tasks === 0 ? 0 : (p.tasksVerified / p.tasks) * 100;
@@ -118,11 +118,11 @@ export function ProjectProgressList({ plans, loading }: { plans: PlanMetric[] | 
           return (
             <li key={p.projectId} className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-fg">{p.project}</span>
+                <span className="min-w-0 break-words font-medium"><ProjectLink id={p.projectId}>{p.project}</ProjectLink></span>
                 <span className="text-2xs text-muted">{current !== undefined ? <>phase <Mono>{current.id}</Mono></> : "all phases verified"}</span>
               </div>
-              <Bar label="Tasks verified" value={p.tasksVerified} total={p.tasks} pctValue={t} color="bg-ok" />
-              <Bar label="Requirements covered" value={p.requirementsCovered} total={p.requirements} pctValue={r} color="bg-accent" />
+              <Bar label="Tasks verified" value={p.tasksVerified} total={p.tasks} pctValue={t} color="ok" />
+              <Bar label="Requirements covered" value={p.requirementsCovered} total={p.requirements} pctValue={r} color="accent" />
             </li>
           );
         })}
@@ -136,7 +136,7 @@ function Bar({ label, value, total, pctValue, color }: { label: string; value: n
     <div className="grid grid-cols-[110px_1fr_70px] items-center gap-2 text-2xs">
       <span className="text-muted">{label}</span>
       <div className="h-1.5 overflow-hidden rounded-full bg-line" role="meter" aria-label={label} aria-valuenow={value} aria-valuemax={total}>
-        <div className={`h-full rounded-full ${color}`} style={{ width: `${pctValue}%` }} />
+        <div className="force-progress h-full rounded-full" data-tone={color} style={{ width: `${pctValue}%` }} />
       </div>
       <span className="text-right font-mono text-fg">{value}/{total}</span>
     </div>

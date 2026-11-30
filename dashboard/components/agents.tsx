@@ -5,6 +5,7 @@
  * over GET /api/activity (all projects, 15 s). Nothing here infers progress; every
  * stage, state and file is rendered exactly as the server observed it.
  */
+import { ProjectLink } from "@/components/project-link";
 import { useMemo, useState } from "react";
 import { Bot, ChevronDown, ChevronRight, Clock3, Cpu, FileCode2, GitCommit, Target, Users, Workflow } from "lucide-react";
 
@@ -446,7 +447,7 @@ export function ProjectActivityPanel({ project, now }: { project: ProjectActivit
   const open = project.run !== null && project.run.endedAt === null;
   return (
     <Panel
-      title={project.name}
+      title={<ProjectLink id={project.id}>{project.name}</ProjectLink>}
       description={open ? `${project.run?.orchestrator} run ${project.run?.id} · started ${ago(project.run?.startedAt, now)}` : project.run !== null ? `last run ended ${ago(project.run.endedAt, now)} (${project.run.endState ?? "unknown"})` : "no runs yet"}
       actions={open ? <Badge tone="ok"><span className="size-1.5 rounded-full bg-current live-dot" aria-hidden="true" />Live</Badge> : <Badge tone="idle">History</Badge>}
     >
@@ -516,7 +517,7 @@ export function WorkerCards({ projectId }: { projectId: string | null }): React.
           return (
             <section key={project.id} aria-label={`${project.name} workers`} className="space-y-3">
               <div className="flex flex-wrap items-center gap-2 text-2xs text-muted">
-                <span className="text-xs font-semibold text-fg">{project.name}</span>
+                <span className="text-xs font-semibold"><ProjectLink id={project.id}>{project.name}</ProjectLink></span>
                 <span>parent: {project.orchestrator?.name ?? "—"}</span>
                 {active.length > 1 ? <Badge tone="neutral">{active.length} in parallel</Badge> : null}
               </div>

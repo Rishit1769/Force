@@ -190,7 +190,7 @@ export default function LogsPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Logs"
-        subtitle="run event + stderr tails and the SSE tick stream · already redacted by the server"
+        subtitle="Search structured logs and follow live run output"
         actions={
           runId === null ? null : (
             <Button size="sm" variant="ghost" onClick={() => setQueryParam("run", null)}>

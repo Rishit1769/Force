@@ -5,7 +5,7 @@ import { forwardRef } from "react";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-1.5 rounded border text-xs font-medium transition-colors whitespace-nowrap disabled:pointer-events-none disabled:opacity-45",
+  "inline-flex items-center justify-center gap-1.5 rounded-[10px] border text-xs font-medium transition-colors whitespace-nowrap disabled:pointer-events-none disabled:opacity-45",
   {
     variants: {
       variant: {
@@ -16,9 +16,9 @@ const buttonVariants = cva(
         danger: "border-bad/40 bg-bad/15 text-bad hover:bg-bad/25",
       },
       size: {
-        sm: "h-6 px-2",
-        md: "h-7 px-2.5",
-        icon: "h-7 w-7",
+        sm: "h-8 px-2.5",
+        md: "h-9 px-3",
+        icon: "h-9 w-9",
       },
     },
     defaultVariants: { variant: "outline", size: "md" },

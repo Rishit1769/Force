@@ -1,4 +1,5 @@
 "use client";
+import { ProjectLink } from "@/components/project-link";
 import { SystemInsights } from "@/components/insights";
 import { Activity as PageIcon } from "lucide-react";
 
@@ -19,7 +20,7 @@ export default function SystemPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="System"
-        subtitle="GET /api/system · binaries, local execution, .env presence, registry, locks"
+        subtitle="Host resources, running processes, and collector health"
         actions={
           <SourceMeta
             at={src !== null && src.available ? src.at : null}
@@ -180,7 +181,7 @@ export default function SystemPage(): React.ReactElement {
                 isEmpty={(data) => data.projects.length === 0}
                 empty="No registered projects."
               >
-                {() => <ul>{health.projects.map(project => <li key={project.id}>{project.name}: {project.execution} · {num(project.staleLocks.length)} stale locks</li>)}</ul>}
+                {() => <ul>{health.projects.map(project => <li key={project.id}><ProjectLink id={project.id}>{project.name}</ProjectLink> · {project.execution} · {num(project.staleLocks.length)} stale locks</li>)}</ul>}
               </Source>
 
               <Panel title="Notes" description="what this page does not do">

@@ -25,8 +25,8 @@ export function Tabs({
   const current = tabs.find((tab) => tab.id === active) ?? tabs[0];
   return (
     <div className={cn("flex flex-col gap-2", className)}>
-      <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 border-b border-line">
-        {tabs.map((tab) => {
+      <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 rounded-xl border border-line bg-panel-2 p-1">
+        {tabs.map((tab, index) => {
           const selected = current?.id === tab.id;
           return (
             <button
@@ -36,11 +36,21 @@ export function Tabs({
               id={`tab-${tab.id}`}
               aria-selected={selected}
               aria-controls={`panel-${tab.id}`}
+              tabIndex={selected ? 0 : -1}
               onClick={() => setActive(tab.id)}
+              onKeyDown={event => {
+                const next = event.key === "ArrowRight" ? (index + 1) % tabs.length :
+                  event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length :
+                  event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
+                if (next === null) return;
+                event.preventDefault();
+                setActive(tabs[next].id);
+                event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+              }}
               className={cn(
-                "-mb-px border-b-2 px-2.5 py-1.5 text-xs transition-colors",
+                "rounded-lg border px-3 py-2 text-xs transition-colors",
                 selected
-                  ? "border-accent text-fg"
+                  ? "border-accent/30 bg-accent/15 text-fg"
                   : "border-transparent text-muted hover:text-fg",
               )}
             >

@@ -25,7 +25,7 @@ export default function TestsPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Tests"
-        subtitle="GET /api/tests/:projectId · verifications, AC matrix, PROGRESS.md evidence"
+        subtitle="Verification results, acceptance criteria, and recorded evidence"
         actions={
           <>
             <ProjectPicker param="id" value={projectId} placeholder="Select a project…" />

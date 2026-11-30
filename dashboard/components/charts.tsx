@@ -4,7 +4,7 @@
  * responsively, uses the design tokens and shows compact numbers. Containers
  * handle loading (skeleton), empty and unavailable states uniformly.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -90,19 +90,19 @@ export interface ChartCardProps {
 export function ChartCard({ title, description, note, actions, loading, unavailable, empty, emptyText, height = 220, className, children }: ChartCardProps): React.ReactElement {
   let body: React.ReactNode;
   if (loading === true) body = <Skeleton className="w-full" />;
-  else if (unavailable !== undefined && unavailable !== null) body = <EmptyState icon={Info} title="Unavailable">{unavailable}</EmptyState>;
-  else if (empty === true) body = <EmptyState title="No data in this range">{emptyText}</EmptyState>;
+  else if (unavailable != null) body = <div className="force-chart-empty" role="status"><EmptyState icon={Info} title="Unavailable">{unavailable}</EmptyState></div>;
+  else if (empty === true) body = <div className="force-chart-empty"><EmptyState title="No data in this range">{emptyText}</EmptyState></div>;
   else body = children;
   return (
     <Card className={cn("flex min-w-0 flex-col", className)}>
       <CardHeader>
         <div className="min-w-0">
-          <CardTitle className="flex items-center gap-1.5">
-            {title}
+          <div className="flex items-center gap-1.5">
+            <CardTitle>{title}</CardTitle>
             {note !== undefined ? (
-              <span title={note} className="cursor-help text-faint" aria-label={note}><Info className="size-3" aria-hidden="true" /></span>
+              <span tabIndex={0} className="group relative inline-flex cursor-help text-faint" aria-label={note}><Info className="size-3.5" aria-hidden="true" /><span aria-hidden="true" className="glass-tooltip absolute top-full left-0 z-20 mt-2 hidden w-[min(244px,55vw)] px-3 py-2 text-xs font-normal text-fg group-hover:block group-focus:block">{note}</span></span>
             ) : null}
-          </CardTitle>
+          </div>
           {description !== undefined ? <CardDescription>{description}</CardDescription> : null}
         </div>
         {actions !== undefined ? <div className="flex items-center gap-1.5">{actions}</div> : null}
@@ -122,7 +122,7 @@ function ChartTooltip({ active, payload, label, formatter, labelFormatter }: Too
   if (active !== true || payload === undefined || payload.length === 0) return null;
   const rows = payload.filter((p) => p.value !== undefined && p.value !== null);
   return (
-    <div className="min-w-36 rounded-md border border-line-2 bg-panel-3 px-2.5 py-2 text-2xs shadow-lg">
+    <div className="glass-tooltip min-w-36 px-3 py-2.5 text-xs">
       {label !== undefined ? <div className="mb-1 font-medium text-fg">{labelFormatter !== undefined ? labelFormatter(label as number) : String(label)}</div> : null}
       {rows.map((p) => (
         <div key={String(p.dataKey)} className="flex items-center justify-between gap-3">
@@ -146,9 +146,19 @@ const axisProps = { stroke: "var(--color-line-2)", tickLine: false, axisLine: fa
 export function TimeAreaChart({ data, series, bucketMs, stacked = true, format = compact, yLabel }: {
   data: Record<string, number>[]; series: SeriesDef[]; bucketMs: number; stacked?: boolean; format?: Fmt; yLabel?: string;
 }): React.ReactElement {
+  const fillId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <AreaChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+      <AreaChart accessibilityLayer data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+        <defs>
+          {series.map((series, index) => {
+            const color = series.color ?? SERIES_COLORS[index % SERIES_COLORS.length];
+            return <linearGradient key={series.key} id={fillId + "-" + index} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity={stacked ? .52 : .35} />
+              <stop offset="100%" stopColor={color} stopOpacity={.035} />
+            </linearGradient>;
+          })}
+        </defs>
         <CartesianGrid stroke="var(--color-line)" vertical={false} />
         <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={timeTick(bucketMs)} minTickGap={36} {...axisProps} />
         <YAxis tickFormatter={(v: number) => format(v)} width={46} {...axisProps} label={yLabel === undefined ? undefined : { value: yLabel, angle: -90, position: "insideLeft", fill: "var(--color-faint)", fontSize: 10 }} />
@@ -156,8 +166,8 @@ export function TimeAreaChart({ data, series, bucketMs, stacked = true, format =
         <Legend iconType="square" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
         {series.map((s, i) => (
           <Area key={s.key} type="monotone" dataKey={s.key} name={s.label} stackId={stacked ? "a" : undefined}
-            stroke={s.color ?? SERIES_COLORS[i % SERIES_COLORS.length]} fill={s.color ?? SERIES_COLORS[i % SERIES_COLORS.length]}
-            fillOpacity={stacked ? 0.35 : 0.12} strokeWidth={1.5} isAnimationActive={false} connectNulls />
+            stroke={s.color ?? SERIES_COLORS[i % SERIES_COLORS.length]} fill={`url(#${fillId}-${i})`}
+            strokeWidth={1.8} isAnimationActive={false} connectNulls />
         ))}
       </AreaChart>
     </ResponsiveContainer>
@@ -169,7 +179,7 @@ export function TimeLineChart({ data, series, bucketMs, format = compact, domain
 }): React.ReactElement {
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <LineChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+      <LineChart accessibilityLayer data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
         <CartesianGrid stroke="var(--color-line)" vertical={false} />
         <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={timeTick(bucketMs)} minTickGap={36} {...axisProps} />
         <YAxis tickFormatter={(v: number) => format(v)} width={46} domain={domain} allowDecimals={false} {...axisProps} />
@@ -189,7 +199,7 @@ export function TimeBarChart({ data, series, bucketMs, format = compact, stacked
 }): React.ReactElement {
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <BarChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+      <BarChart accessibilityLayer data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
         <CartesianGrid stroke="var(--color-line)" vertical={false} />
         <XAxis dataKey="t" tickFormatter={timeTick(bucketMs)} minTickGap={36} {...axisProps} />
         <YAxis tickFormatter={(v: number) => format(v)} width={46} allowDecimals={false} {...axisProps} />
@@ -197,7 +207,7 @@ export function TimeBarChart({ data, series, bucketMs, format = compact, stacked
         <Legend iconType="square" iconSize={8} wrapperStyle={{ fontSize: 11 }} />
         {series.map((s, i) => (
           <Bar key={s.key} dataKey={s.key} name={s.label} stackId={stacked ? "a" : undefined} fill={s.color ?? SERIES_COLORS[i % SERIES_COLORS.length]}
-            radius={stacked ? 0 : [2, 2, 0, 0]} isAnimationActive={false} maxBarSize={28} />
+            radius={stacked && i < series.length - 1 ? 0 : [5, 5, 0, 0]} isAnimationActive={false} maxBarSize={28} />
         ))}
       </BarChart>
     </ResponsiveContainer>
@@ -210,14 +220,14 @@ export function HBarChart({ data, series, categoryKey = "name", format = compact
 }): React.ReactElement {
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <BarChart data={data} layout="vertical" margin={{ top: 0, right: 12, left: 4, bottom: 0 }}>
+      <BarChart accessibilityLayer data={data} layout="vertical" margin={{ top: 0, right: 12, left: 4, bottom: 0 }}>
         <CartesianGrid stroke="var(--color-line)" horizontal={false} />
         <XAxis type="number" tickFormatter={(v: number) => format(v)} {...axisProps} />
         <YAxis type="category" dataKey={categoryKey} width={118} interval={0} tick={{ fontSize: 10.5 }} tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)} {...axisProps} />
         <Tooltip content={<ChartTooltip formatter={format} />} />
         {series.length > 1 ? <Legend iconType="square" iconSize={8} wrapperStyle={{ fontSize: 11 }} /> : null}
         {series.map((s, i) => (
-          <Bar key={s.key} dataKey={s.key} name={s.label} stackId={stacked ? "a" : undefined} fill={s.color ?? SERIES_COLORS[i % SERIES_COLORS.length]} isAnimationActive={false} maxBarSize={16} />
+          <Bar key={s.key} dataKey={s.key} name={s.label} stackId={stacked ? "a" : undefined} fill={s.color ?? SERIES_COLORS[i % SERIES_COLORS.length]} radius={stacked && i < series.length - 1 ? 0 : [0, 5, 5, 0]} isAnimationActive={false} maxBarSize={16} />
         ))}
       </BarChart>
     </ResponsiveContainer>
@@ -232,8 +242,8 @@ export function DonutChart({ data, format = compact, centerLabel, centerValue }:
     <div className="flex h-full min-w-0 items-center gap-3">
       <div className="relative h-full min-w-0 flex-1">
         <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
-            <Pie data={data} dataKey="value" nameKey="name" innerRadius="62%" outerRadius="92%" paddingAngle={data.length > 1 ? 1.5 : 0} stroke="none" isAnimationActive={false}>
+          <PieChart accessibilityLayer>
+            <Pie data={data} dataKey="value" nameKey="name" innerRadius="62%" outerRadius="92%" cornerRadius={4} paddingAngle={data.length > 1 ? 2 : 0} stroke="none" isAnimationActive={false}>
               {data.map((d, i) => <Cell key={d.name} fill={d.color ?? SERIES_COLORS[i % SERIES_COLORS.length]} />)}
             </Pie>
             <Tooltip content={<ChartTooltip formatter={format} />} />
@@ -296,17 +306,17 @@ export function ExecutionTimeline({ items, from, to, now, emptyText = "No execut
   if (items.length === 0) return <EmptyState title={emptyText} />;
   return (
     <div className="min-w-0 text-2xs" role="figure" aria-label="Execution timeline">
-      <div className="relative ml-28 h-4 border-b border-line">
+      <div className="relative mr-6 ml-26 h-5 border-b border-line sm:ml-32">
         {Array.from({ length: ticks + 1 }, (_, k) => (
-          <span key={k} className="absolute -translate-x-1/2 text-faint" style={{ left: `${(k / ticks) * 100}%` }}>
+          <span key={k} className={cn("absolute whitespace-nowrap text-faint", k === 0 ? "translate-x-0" : "-translate-x-1/2", k % 2 === 1 && "hidden sm:block")} style={{ left: `${(k / ticks) * 100}%` }}>
             {timeTick(span / ticks)(from + (span * k) / ticks)}
           </span>
         ))}
       </div>
       <div className="max-h-80 overflow-y-auto">
         {lanes.map((lane) => (
-          <div key={lane} className="flex items-center border-b border-line/60 py-1">
-            <div className="w-28 shrink-0 truncate pr-2 text-muted" title={lane}>{lane}</div>
+          <div key={lane} className="mr-6 flex items-center border-b border-line/60 py-1.5">
+            <div className="w-26 shrink-0 truncate pr-2 text-muted sm:w-32" title={lane}>{lane}</div>
             <div className="relative h-4 min-w-0 flex-1">
               {items.filter((i) => i.lane === lane).map((item) => {
                 const s = Math.max(from, item.start);
@@ -317,7 +327,7 @@ export function ExecutionTimeline({ items, from, to, now, emptyText = "No execut
                 return (
                   <div
                     key={item.id}
-                    className={cn("absolute top-0.5 h-3 rounded-sm", TONE_BG[item.tone ?? "accent"], item.end === null ? "ring-1 ring-accent/70" : undefined)}
+                    className={cn("absolute top-0.5 h-3 rounded-full", TONE_BG[item.tone ?? "accent"], item.end === null ? "ring-1 ring-accent/70" : undefined)}
                     style={{ left: `${left}%`, width: `${width}%` }}
                     title={`${item.label}\n${fullTime(item.start)} → ${item.end === null ? "running" : fullTime(item.end)}${item.detail ? `\n${item.detail}` : ""}`}
                   />
@@ -332,7 +342,7 @@ export function ExecutionTimeline({ items, from, to, now, emptyText = "No execut
 }
 
 /** Progress ring for a single ratio (e.g. quota windows). */
-export function Ring({ value, label, sub, tone }: { value: number | null; label: string; sub?: string; tone?: "ok" | "warn" | "bad" }): React.ReactElement {
+export function Ring({ value, label, sub, tone }: { value: number | null; label: string; sub?: React.ReactNode; tone?: "ok" | "warn" | "bad" }): React.ReactElement {
   const v = value === null ? 0 : Math.max(0, Math.min(100, value));
   const color = tone === "bad" ? "var(--color-bad)" : tone === "warn" ? "var(--color-warn)" : "var(--color-ok)";
   return (
@@ -340,8 +350,8 @@ export function Ring({ value, label, sub, tone }: { value: number | null; label:
       <div className="relative size-16 shrink-0">
         <svg viewBox="0 0 36 36" className="size-16 -rotate-90" aria-hidden="true">
           <circle cx="18" cy="18" r="15.5" fill="none" stroke="var(--color-line-2)" strokeWidth="3.5" />
-          <circle cx="18" cy="18" r="15.5" fill="none" stroke={color} strokeWidth="3.5" strokeLinecap="round"
-            strokeDasharray={`${(v / 100) * 97.4} 97.4`} />
+          {v > 0 && <circle cx="18" cy="18" r="15.5" fill="none" stroke={color} strokeWidth="3.5" strokeLinecap="round"
+            strokeDasharray={`${(v / 100) * 97.4} 97.4`} />}
         </svg>
         <div className="absolute inset-0 grid place-items-center font-mono text-xs font-semibold text-fg">{value === null ? "—" : `${Math.round(value)}%`}</div>
       </div>

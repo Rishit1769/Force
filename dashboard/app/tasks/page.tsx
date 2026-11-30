@@ -1,4 +1,5 @@
 "use client";
+import { ProjectLink } from "@/components/project-link";
 import { TaskBoard } from "@/components/insights";
 import { ListChecks as PageIcon } from "lucide-react";
 
@@ -32,7 +33,7 @@ export default function TasksPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Tasks"
-        subtitle="docs/review/briefs/*.md ↔ docs/review/runs/*.{out,log,txt} · GET /api/tasks"
+        subtitle="Implementation progress, phase dependencies, and worker handoffs"
         actions={
           <SourceMeta
             at={src !== null && src.available ? src.at : null}
@@ -75,7 +76,7 @@ export default function TasksPage(): React.ReactElement {
                 return (
                   <Panel
                     key={row.projectId}
-                    title={row.projectName}
+                    title={<ProjectLink id={row.projectId}>{row.projectName}</ProjectLink>}
                     description={`${row.projectId} · briefs ${row.briefs.available ? row.briefs.data.length : "—"} · outs ${row.outs.available ? row.outs.data.length : "—"}`}
                     at={src !== null && src.available ? src.at : null}
                     stale={src !== null && src.available ? src.stale : undefined}

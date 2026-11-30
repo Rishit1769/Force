@@ -4,6 +4,7 @@
  * /api/metrics/<name> payload and renders charts; the page's existing tables stay
  * below it, so no capability is lost.
  */
+import { ProjectLink } from "@/components/project-link";
 import { useMemo, useState } from "react";
 import { AlertTriangle, Clock3, Cpu, GitCommit, HardDrive, MemoryStick, Search, ShieldAlert, Timer } from "lucide-react";
 
@@ -220,6 +221,7 @@ export function TaskBoard({ project }: { project: string | null }): React.ReactE
   const [phaseFilter, setPhaseFilter] = useState("all");
   const list = plans.data?.plans ?? [];
   if (plans.loading) return <Panel title="Task board"><div className="skeleton h-40" /></Panel>;
+  if (plans.unavailable) return <Panel title="Task board" unavailable={plans.unavailable}>{null}</Panel>;
   if (list.length === 0) return <Panel title="Task board"><EmptyState title="No implementation plan">Task boards come from each project's persistent implementation plan.</EmptyState></Panel>;
   return (
     <div className="space-y-4">
@@ -230,7 +232,7 @@ export function TaskBoard({ project }: { project: string | null }): React.ReactE
           column: task.state === "running" && task.commits.length > 0 ? "verifying" : task.state,
         }))).filter((t) => phaseFilter === "all" || t.phase === phaseFilter);
         return (
-          <Panel key={plan.projectId} title={`${plan.project} task board`} description={`${plan.tasksVerified}/${plan.tasks} tasks verified · ${plan.requirementsCovered}/${plan.requirements} requirements covered`}
+          <Panel key={plan.projectId} title={<><ProjectLink id={plan.projectId}>{plan.project}</ProjectLink> task board</>} description={`${plan.tasksVerified}/${plan.tasks} tasks verified · ${plan.requirementsCovered}/${plan.requirements} requirements covered`}
             actions={<SegmentedControl label="Phase" value={phaseFilter} onChange={setPhaseFilter} options={[{ value: "all", label: "All" }, ...plan.phases.map((p) => ({ value: p.id, label: p.id }))]} />}>
             <div className="mb-3 space-y-1.5">
               {plan.phases.filter((p) => phaseFilter === "all" || p.id === phaseFilter).map((phase) => {
@@ -250,14 +252,14 @@ export function TaskBoard({ project }: { project: string | null }): React.ReactE
               {COLUMNS.map((col) => {
                 const items = tasks.filter((t) => t.column === col.key);
                 return (
-                  <section key={col.key} aria-label={col.label} className="min-w-0 rounded-lg border border-line bg-panel-2 p-2">
+                  <section key={col.key} aria-label={col.label} className="min-w-0 rounded-[16px] border border-line bg-panel-2 p-2.5">
                     <div className="mb-2 flex items-center justify-between px-1">
                       <span className="text-xs font-semibold text-fg">{col.label}</span>
                       <Badge tone={col.tone}>{items.length}</Badge>
                     </div>
                     <ul className="max-h-[420px] space-y-1.5 overflow-y-auto">
                       {items.map((t) => (
-                        <li key={t.id} className="rounded-md border border-line-2 bg-panel p-2">
+                        <li key={t.id} className="rounded-xl border border-line bg-panel p-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <Mono className="truncate text-2xs text-fg">{t.id}</Mono>
                             <span className="shrink-0 text-[10px] text-faint">{t.phase}</span>
@@ -449,7 +451,7 @@ export function BlockersInsights({ project }: { project: string | null }): React
               {scoped.slice(0, 50).map((i, k) => (
                 <TR key={k}>
                   <TD className="whitespace-nowrap text-muted">{ago(i.at, now)}</TD>
-                  <TD>{i.project}</TD>
+                  <TD><ProjectLink id={i.projectId}>{i.project ?? "—"}</ProjectLink></TD>
                   <TD><Badge tone={i.state === "interrupted" ? "warn" : "bad"}>{i.state}</Badge></TD>
                   <TD className="text-muted">{i.category}</TD>
                   <TD className="max-w-96 truncate text-2xs" title={i.reason ?? undefined}>{i.reason ?? "—"}</TD>

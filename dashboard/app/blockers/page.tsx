@@ -2,7 +2,7 @@
 import { BlockersInsights } from "@/components/insights";
 import { OctagonAlert as PageIcon } from "lucide-react";
 
-import Link from "next/link";
+import { ProjectLink } from "@/components/project-link";
 import { orUnavailable, useApi } from "@/lib/api";
 import { PageHeader, Stat, Stack } from "@/components/page";
 import { Mono, Panel, SourceMeta, SrcGate, Unavailable } from "@/components/source";
@@ -31,9 +31,9 @@ function BlockerTable({ rows, empty }: { rows: Blocker[]; empty: string }): Reac
           {rows.map((blocker) => (
             <TR key={blocker.id}>
               <TD>
-                <Link href={`/projects?id=${encodeURIComponent(blocker.id)}`} className="font-medium">
+                <ProjectLink id={blocker.id}>
                   {blocker.name}
-                </Link>
+                </ProjectLink>
               </TD>
               <TD>
                 <StateBadge state={blocker.state} />
@@ -82,7 +82,7 @@ export default function BlockersPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Approvals & blockers"
-        subtitle="GET /api/blockers · display only: approve by editing the spec's status line"
+        subtitle="Projects awaiting approval, blocked runs, and recovery history"
         actions={
           <SourceMeta
             at={src !== null && src.available ? src.at : null}

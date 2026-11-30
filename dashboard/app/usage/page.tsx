@@ -1,5 +1,6 @@
 "use client";
 import { WorkerEfficiency } from "@/components/worker-efficiency";
+import { ProjectLink } from "@/components/project-link";
 
 import { useMemo, useState } from "react";
 import { Coins, Database, Gauge, Layers, PhoneCall, Sparkles, Wrench } from "lucide-react";
@@ -62,7 +63,7 @@ export default function UsagePage(): React.ReactElement {
       <PageHeader icon={Gauge} title="Usage" subtitle="Token consumption, model activity and subscription quota" actions={toolbar} />
       <div className="mb-4">{filters}</div>
       <div className="space-y-6">
-        <Grid columns={4} className="xl:grid-cols-7">
+        <Grid columns={4} className="min-[1700px]:grid-cols-8">
           <Stat icon={Coins} label="Total tokens" value={compact(t.total ?? null)} hint="fresh + reads + writes + output" />
           <Stat icon={Layers} label="Fresh input" value={compact(t.freshInput ?? null)} />
           <Stat icon={Database} label="Cached input" value={compact(t.cachedInput ?? null)} hint={prompt > 0 ? `${pct(((t.cachedInput ?? 0) / prompt) * 100)} of prompt tokens` : undefined} tone="accent" />
@@ -152,7 +153,7 @@ export default function UsagePage(): React.ReactElement {
                   <TR key={s.id}>
                     <TD className="max-w-48 truncate"><Mono title={s.id}>{s.kind === "worker" ? s.id.slice(0, 18) : s.label}</Mono></TD>
                     <TD><Badge tone="neutral">{SOURCE_LABEL[s.source] ?? s.source}</Badge></TD>
-                    <TD className="text-muted">{s.project ?? "—"}</TD>
+                    <TD className="text-muted"><ProjectLink id={s.projectId}>{s.project ?? s.projectId ?? "—"}</ProjectLink></TD>
                     <TD className="text-muted">{new Date(s.start).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</TD>
                     <TD className="text-right font-mono">{compact(s.total ?? 0)}</TD>
                     <TD className="text-right font-mono text-muted">{compact(s.freshInput ?? 0)}</TD>

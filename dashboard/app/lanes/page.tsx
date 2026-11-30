@@ -28,7 +28,7 @@ export default function LanesPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Lanes"
-        subtitle="~/.local/state/ds/lanes/*.env · GET /api/lanes"
+        subtitle="Persistent sessions, context growth, and lane rotation"
         actions={<SourceMeta at={src !== null && src.available ? src.at : null} stale={src !== null && src.available ? src.stale : undefined} />}
       />
       <div className="mb-6"><WorkerEfficiency /></div>

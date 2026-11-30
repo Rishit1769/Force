@@ -1,4 +1,5 @@
 "use client";
+import { ProjectLink } from "@/components/project-link";
 import { ProjectsInsights } from "@/components/insights";
 import { FolderGit2 as PageIcon } from "lucide-react";
 
@@ -63,7 +64,7 @@ function RunsTable({ runs }: { runs: Run[] }): React.ReactElement {
   );
 }
 
-function ProjectList(): React.ReactElement {
+function ProjectList({ filter }: { filter: React.ReactNode }): React.ReactElement {
   const state = useApi<Src<Project[]>>("/api/projects", 5000);
   const src = orUnavailable(state);
 
@@ -72,8 +73,8 @@ function ProjectList(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Projects"
-        subtitle="GET /api/projects · select a project to open its detail view"
-        actions={<SourceMeta at={src !== null && src.available ? src.at : null} stale={src !== null && src.available ? src.stale : undefined} />}
+        subtitle="Registered repositories, approvals, and implementation progress"
+        actions={<>{filter}<SourceMeta at={src !== null && src.available ? src.at : null} stale={src !== null && src.available ? src.stale : undefined} /></>}
       />
       <Source<Project[]>
         title="Registry"
@@ -100,7 +101,7 @@ function ProjectList(): React.ReactElement {
               <TBody>
                 {projects.map((project) => (
                   <TR key={project.id}>
-                    <TD className="font-medium"><Link href={`/projects/command?id=${encodeURIComponent(project.id)}`} className="text-accent hover:underline">{project.name}</Link></TD>
+                    <TD className="font-medium"><ProjectLink id={project.id}>{project.name}</ProjectLink></TD>
                     <TD>
                       <Mono className="text-muted">{project.id}</Mono>
                     </TD>
@@ -180,7 +181,7 @@ function PlanPanel({ implementation, projectId }: { implementation: Implementati
   );
 }
 
-function ProjectView({ id }: { id: string }): React.ReactElement {
+function ProjectView({ id, filter }: { id: string; filter: React.ReactNode }): React.ReactElement {
   const state = useApi<Src<ProjectDetail>>(`/api/projects/${encodeURIComponent(id)}`, 5000);
   const src = orUnavailable(state);
   const workers = useApi<Src<ScopedWorker[]>>(`/api/workers?project=${encodeURIComponent(id)}`, 10_000);
@@ -193,10 +194,11 @@ function ProjectView({ id }: { id: string }): React.ReactElement {
     <>
       <PageHeader
         icon={PageIcon}
-        title={`Project ${id}`}
-        subtitle="GET /api/projects/:id · runs, spec, PROGRESS.md, tasks"
+        title={src?.available ? src.data.project.name : "Project records"}
+        subtitle="Specification, run history, and project evidence"
         actions={
           <>
+            {filter}
             <SourceMeta at={meta.at} stale={meta.stale} />
             <Button size="sm" variant="ghost" onClick={() => setQueryParam("id", null)}>
               back to list
@@ -393,11 +395,11 @@ function ProjectView({ id }: { id: string }): React.ReactElement {
 
 export default function ProjectsPage(): React.ReactElement {
   const id = useQueryParam("id");
+  const filter = <ProjectPicker param="id" value={id} placeholder="All projects" label="Project" />;
   return (
-    <div className="flex flex-col gap-3">
-      <ProjectPicker param="id" value={id} placeholder="All projects (list view)" label="Project" />
+    <div className="flex flex-col gap-4">
+      {id === null ? <ProjectList filter={filter} /> : <ProjectView id={id} filter={filter} />}
       <ProjectsInsights project={id} />
-      {id === null ? <ProjectList /> : <ProjectView id={id} />}
     </div>
   );
 }

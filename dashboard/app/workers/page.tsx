@@ -1,4 +1,5 @@
 "use client";
+import { ProjectLink } from "@/components/project-link";
 import { WorkersInsights } from "@/components/insights";
 import { Bot as PageIcon } from "lucide-react";
 
@@ -51,7 +52,7 @@ export default function WorkersPage(): React.ReactElement {
       <PageHeader
         icon={PageIcon}
         title="Workers"
-        subtitle="DeepSeek sessions whose cwd is inside a registered repo · /api/workers"
+        subtitle="DeepSeek activity, session history, and resource use"
         actions={<SourceMeta at={meta.at} stale={meta.stale} />}
       />
       <div className="mb-3">
@@ -119,7 +120,7 @@ export default function WorkersPage(): React.ReactElement {
                         ) : null}
                       </TD>
                       <TD className="max-w-32 truncate text-2xs">
-                        {session.projectName ?? "—"}
+                        <ProjectLink id={session.projectId}>{session.projectName ?? "—"}</ProjectLink>
                         {session.mainHome ? (
                           <Badge tone="neutral" className="ml-1">
                             main
