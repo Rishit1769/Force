@@ -12,7 +12,7 @@ const args: PromptArgs = {
   planGuide: "/tmp/force/docs/implementation-plan.md",
   planValidation: "missing",
   workerRunner: "/tmp/force/run-worker.sh",
-  workerProof: "live Docker probe passed",
+  workerProof: "Local host execution; no hard filesystem or network isolation.",
 };
 
 test("start prompt requires full coverage and a validated plan before workers", () => {

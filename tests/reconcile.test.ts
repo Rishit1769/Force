@@ -138,14 +138,11 @@ test("reconcile reports git state, phases, AC evidence and active workers", () =
       .run("s-old", nowSec - 8 * 3600, null, repo, repo);
     hermesDb.close();
 
-    // A live project gateway (this test process stands in for it) makes the signals "active".
-    writeFileSync(join(home, "gateway_state.json"), JSON.stringify({ pid: process.pid, gateway_state: "running" }));
+    // Without a live FORCE worker process, open Hermes sessions, lane locks and
+    // .out files without EXIT= are orphans of an interrupted run, not blockers.
     const report = reconcile({ repo, projectId: "p1", reg, hermesHome: home, lanesDir: lanes });
-    // With the gateway down the same signals are orphans of an interrupted run, not blockers.
-    writeFileSync(join(home, "gateway_state.json"), JSON.stringify({ pid: process.pid, gateway_state: "stopped" }));
-    const down = reconcile({ repo, projectId: "p1", reg, hermesHome: home, lanesDir: lanes });
-    assert.equal(down.activeWorkers.length, 0);
-    assert.ok(down.orphanedWorkers.length >= 1, JSON.stringify(down.orphanedWorkers));
+    assert.equal(report.activeWorkers.length, 0);
+    assert.ok(report.orphanedWorkers.length >= 1, JSON.stringify(report.orphanedWorkers));
 
     assert.equal(report.specHashOk, true);
     assert.equal(report.specHash, spec.hash);

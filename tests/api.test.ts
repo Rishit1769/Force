@@ -32,7 +32,7 @@ interface Fixture {
   cleanup: () => void;
 }
 
-function makeStateDb(file: string): void {
+function makeStateDb(file: string, cwd: string): void {
   const db = new DatabaseSync(file);
   db.exec(`
     CREATE TABLE sessions (
@@ -59,8 +59,8 @@ function makeStateDb(file: string): void {
     20,
     30,
     40,
-    null,
-    null,
+    cwd,
+    cwd,
     "worker",
   );
   db.prepare("INSERT INTO messages (session_id, tool_calls, timestamp) VALUES (?,?,?)").run(
@@ -126,10 +126,11 @@ function setup(t: { after: (fn: () => void) => void }): Fixture {
   );
   writeFileSync(join(runDir, "stderr.log"), `error connecting with ${SECRET}\n`);
 
-  const projectHome = join(forceHome, "hermes", "projects", id);
+  // FORCE uses only the main Hermes home; this fixture stands in for ~/.hermes.
+  const projectHome = join(forceHome, "hermes-main");
   mkdirSync(projectHome, { recursive: true });
   writeFileSync(join(projectHome, ".env"), `OPENCODE_GO_API_KEY=${SECRET}\n`, { mode: 0o600 });
-  makeStateDb(join(projectHome, "state.db"));
+  makeStateDb(join(projectHome, "state.db"), repo);
 
   const reg = openRegistry(join(forceHome, "force.db"));
   reg.upsertProject({ id, name: "demo", path: repo, state: "ready", specHash: null });
@@ -172,6 +173,7 @@ async function start(
     forceHome: fixture.forceHome,
     staticDir: fixture.staticDir,
     lanesDir: fixture.forceHome + "/no-lanes-dir",
+    mainHermesHome: fixture.forceHome + "/hermes-main",
     ...overrides,
   });
   await new Promise<void>((resolve, reject) => {

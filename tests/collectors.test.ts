@@ -408,7 +408,7 @@ test("logs are tailed and every string passes through the redactor", (t) => {
   const forceHome = temp("force-logs-");
   cleanup(t, forceHome);
   const id = "abc123def456";
-  const home = join(forceHome, "hermes/projects", id);
+  const home = join(forceHome, "hermes-main");
   mkdirSync(home, { recursive: true });
   const secret = "Zx9Qw8Er7Ty6Ui5Op4";
   writeFileSync(join(home, ".env"), `OPENCODE_GO_API_KEY=${secret}\n`, { mode: 0o600 });
@@ -418,7 +418,7 @@ test("logs are tailed and every string passes through the redactor", (t) => {
     join(runDir, "events.jsonl"),
     `${JSON.stringify({ at: "2026-01-01", line: `leaked ${secret} here` })}\n`,
   );
-  const redact = logRedactor(forceHome, [id]);
+  const redact = logRedactor(home);
   const src = runLogs(forceHome, "r-20260101000000-abcdef", redact);
   assert.equal(src.available, true);
   if (!src.available) return;

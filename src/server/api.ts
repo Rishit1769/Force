@@ -202,35 +202,9 @@ interface ScopedWorker extends WorkerSession {
   mainHome: boolean;
 }
 
-/**
- * The project Hermes home is always derived from the server's FORCE_HOME
- * option, never the ambient env of the process that imported this module.
- */
-function projectHome(forceHome: string, id: string): string {
-  return join(forceHome, "hermes", "projects", id);
-}
-
 function scopedWorkers(ctx: ApiContext, reg: Registry | null): ScopedWorker[] {
   const projects = reg === null ? [] : reg.listProjects();
   const rows: ScopedWorker[] = [];
-  for (const project of projects) {
-    const home = projectHome(ctx.forceHome, project.id);
-    const src = workerSessions(home);
-    if (!src.available) continue;
-    for (const session of src.data) {
-      const inRepo =
-        (session.cwd !== null && inside(project.path, session.cwd)) ||
-        (session.gitRepoRoot !== null && inside(project.path, session.gitRepoRoot));
-      if (session.cwd !== null && !inRepo) continue;
-      rows.push({
-        ...session,
-        projectId: project.id,
-        projectName: project.name,
-        home,
-        mainHome: false,
-      });
-    }
-  }
   const main = ctx.options.mainHermesHome ?? process.env.HERMES_HOME ?? join(homedir(), ".hermes");
   const mainSrc = workerSessions(main);
   if (mainSrc.available) {
@@ -286,17 +260,6 @@ function sqlRows<T>(reg: Registry | null, sql: string, params: unknown[] = []): 
   } catch {
     return [];
   }
-}
-
-function scopedLanes(ctx: ApiContext, roots: string[]): ReturnType<typeof lanes> {
-  const legacy = lanes(roots, defaultLanesDir());
-  const scoped = ctx.projects().map((project) =>
-    lanes([project.path], join(ctx.forceHome, "worker-state", project.id, "ds", "lanes")));
-  const sources = [legacy, ...scoped].filter((source) => source.available);
-  if (sources.length === 0) return legacy;
-  const entries = new Map(sources.flatMap((source) => source.data.map((lane) => [lane.key, lane] as const)));
-  const newest = sources.flatMap((source) => source.at ?? []).sort().at(-1) ?? null;
-  return srcAvailable([...entries.values()], newest);
 }
 
 function projectPlan(ctx: ApiContext, reg: Registry, project: Project, spec: Spec | null) {
@@ -441,13 +404,13 @@ function createContext(options: ApiOptions): ApiContext {
   };
 
   const redactor = (): ((text: string) => string) => {
-    const ids = projects().map((project) => project.id).join(",");
-    const key = `${options.forceHome}:${ids}`;
+    const hermesHome = options.mainHermesHome ?? process.env.HERMES_HOME ?? join(homedir(), ".hermes");
+    const key = `${options.forceHome}:${hermesHome}`;
     const now = Date.now();
     if (redactCache !== null && redactCache.key === key && now - redactCache.at < 30_000) {
       return redactCache.fn;
     }
-    const fn = logRedactor(options.forceHome, ids === "" ? [] : ids.split(","));
+    const fn = logRedactor(hermesHome);
     redactCache = { at: now, key, fn };
     return fn;
   };
@@ -776,7 +739,7 @@ export function createServer(options: ApiOptions): Server {
       reply(
         200,
         guarded("lanes", () =>
-          ctx.options.lanesDir === undefined ? scopedLanes(ctx, roots) : lanes(roots, ctx.options.lanesDir),
+          lanes(roots, ctx.options.lanesDir ?? defaultLanesDir()),
         ),
       );
       return;
@@ -888,7 +851,7 @@ export function createServer(options: ApiOptions): Server {
 
     if (segments[1] === "usage" && segments.length === 2) {
       const mainHome = ctx.options.mainHermesHome ?? process.env.HERMES_HOME ?? join(homedir(), ".hermes");
-      const homes = [mainHome, ...ctx.projects().map((project) => projectHome(ctx.forceHome, project.id))];
+      const homes = [mainHome];
       reply(
         200,
         srcAvailable(

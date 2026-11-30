@@ -284,7 +284,7 @@ export function reconcile(args: {
 
   // (b) lane locks whose lane ROOT is this repo.
   for (const lanesDir of args.lanesDir === undefined
-    ? [join(forceHome(), "worker-state", projectId, "ds", "lanes"), join(homedir(), ".local", "state", "ds", "lanes")]
+    ? [join(homedir(), ".local", "state", "ds", "lanes")]
     : [args.lanesDir]) {
     let laneNames: string[] = [];
     try {

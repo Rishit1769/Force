@@ -61,15 +61,11 @@ export function mainHermesHome(): string {
 }
 
 /**
- * Redaction set: the main Hermes `.env` plus every FORCE project home `.env`.
- * Callers pass the same redactor to every log string they return.
+ * Redaction set: the secrets in the main Hermes `.env` (the only Hermes home
+ * FORCE uses). Callers pass the same redactor to every log string they return.
  */
-export function logRedactor(forceHome: string, projectIds: string[]): (text: string) => string {
-  const files = [join(mainHermesHome(), ".env")];
-  for (const id of projectIds) {
-    files.push(join(forceHome, "hermes", "projects", id, ".env"));
-  }
-  return buildRedactor(files);
+export function logRedactor(hermesHome: string = process.env.HERMES_HOME || mainHermesHome()): (text: string) => string {
+  return buildRedactor([join(hermesHome, ".env")]);
 }
 
 export interface RunLogs {
