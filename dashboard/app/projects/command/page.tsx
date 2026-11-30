@@ -28,10 +28,10 @@ interface CommandData {
 }
 
 const tokenSeries = [
-  { key: "freshInput", label: "Fresh input", color: "#8d95f2" },
-  { key: "cachedInput", label: "Cached input", color: "#61bcd1" },
-  { key: "cacheWrite", label: "Cache writes", color: "#f0b778" },
-  { key: "output", label: "Output", color: "#63c6a4" },
+  { key: "freshInput", label: "Fresh input", color: "var(--color-c1)" },
+  { key: "cachedInput", label: "Cached input", color: "var(--color-c2)" },
+  { key: "cacheWrite", label: "Cache writes", color: "var(--color-c3)" },
+  { key: "output", label: "Output", color: "var(--color-c5)" },
 ];
 
 export default function CommandPage() {
@@ -147,7 +147,7 @@ function ProjectAnalytics({ id, resources }: { id: string; resources: CommandDat
     </Panel>
     <ChartCard title="Verification trends · 7 days" loading={tests.loading} unavailable={tests.unavailable} empty={!testRows.length}>
       <TimeBarChart data={[...histogram.values()].sort((a, b) => a.t - b.t)} bucketMs={86_400_000}
-        series={[{ key: "passed", label: "Passed", color: "#63c6a4" }, { key: "failed", label: "Failed", color: "#f18298" }]} />
+        series={[{ key: "passed", label: "Passed", color: "var(--color-ok)" }, { key: "failed", label: "Failed", color: "var(--color-bad)" }]} />
     </ChartCard>
     <Panel title="Blockers and recovery">
       <p className="mb-2 text-sm text-muted">{blockers.unavailable ?? (blockers.data ? `${blockers.data.incidents.length} recorded incidents · ${blockers.data.recoveries.length} recovery records` : "Loading records…")}</p>

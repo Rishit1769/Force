@@ -14,9 +14,11 @@ import { agentStatus, interactions, relationships, type Interaction, type Intera
 import type { AgentView, ProjectActivity } from "@/lib/types";
 
 const colors: Record<InteractionKind, string> = {
-  delegation: "#a5a7ff", acknowledgement: "#53d4ee", implementation: "#55c6a1", result: "#72deb0",
-  review: "#f9cd87", correction: "#f3b46e", retry: "#f9d36c", verification: "#9ee785",
-  failure: "#fb8195", blocker: "#ff9c81", commit: "#9eb3fd",
+  delegation: "var(--color-indigo)", acknowledgement: "var(--color-cyan)",
+  implementation: "var(--color-c4)", result: "var(--color-ok)",
+  review: "var(--color-warn)", correction: "var(--color-c5)", retry: "var(--color-accent)",
+  verification: "var(--color-ok)", failure: "var(--color-bad)", blocker: "var(--color-bad)",
+  commit: "var(--color-c3)",
 };
 const names: Record<InteractionKind, string> = {
   delegation: "Delegation", acknowledgement: "Worker activity observed", implementation: "Implementation",
@@ -176,7 +178,7 @@ export function CommandNetwork({ project, historical }: { project: ProjectActivi
   const context = dependencies ? relationships(project, visibleWorkers) : [];
   for (const link of context) edges.push({
     id: "context:" + link.source + ">" + link.target + ":" + link.reason, ariaLabel: link.reason, type: "signal", source: link.source, target: link.target, data: { pulse: null, hint: link.reason },
-    style: { stroke: "#8796b2", strokeDasharray: "5 5", strokeOpacity: .7 },
+    style: { stroke: "var(--color-faint)", strokeDasharray: "5 5", strokeOpacity: .7 },
   });
   return { edges, edgeEvents };
   }, [nodes, communication, events, paused, reduced, pulses, label, dependencies, project, visibleWorkers]);
@@ -228,9 +230,9 @@ export function CommandNetwork({ project, historical }: { project: ProjectActivi
           onEdgeClick={(_, edge) => select({ edge: edge.id })} onPaneClick={() => select(null)}
           fitView fitViewOptions={{ padding: .24, maxZoom: 1.1 }} minZoom={.08} maxZoom={2}
           nodesConnectable={false} deleteKeyCode={null} colorMode="dark" proOptions={{ hideAttribution: true }}>
-          <Background color="#7185b54d" gap={21} size={1.2} />
+          <Background color="var(--graph-grid)" gap={21} size={1.2} />
           <Controls showInteractive={false} />
-          <MiniMap<AgentNode> pannable zoomable nodeColor={node => node.data.agent.role === "orchestrator" ? "#8e8ff6" : "#51abba"} />
+          <MiniMap<AgentNode> pannable zoomable nodeColor={node => node.data.agent.role === "orchestrator" ? "var(--color-indigo)" : "var(--color-cyan)"} />
         </ReactFlow>
         {fullscreen && <button className={buttonClass + " absolute top-3 right-3 z-10"} aria-label="Exit fullscreen" onClick={() => { void document.exitFullscreen().catch(() => {}); }}><Minimize2 size={16} /></button>}
         {visibleWorkers.length === 0 && <p className="cc-graph-note">{!project.orchestrator ? "No orchestration run recorded." : "No workers match this filter. Select All agents for this run’s history."}</p>}
