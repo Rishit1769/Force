@@ -666,10 +666,10 @@ test("a missing binary refuses with its name", async () => {
   try {
     const r = await launch(ctx, "claude", [], {
       skipSpawn: true,
-      deps: { which: (bin: string) => (bin === "ds" ? null : "/usr/bin/fake") },
+      deps: { which: (bin: string) => (bin === "hermes" ? null : "/usr/bin/fake") },
     });
     assert.equal(r.code, 3);
-    assert.equal(r.stderr, "ds not found on PATH.\n");
+    assert.equal(r.stderr, "hermes not found on PATH.\n");
     assert.equal(r.spawned.length, 0);
   } finally {
     ctx.restore();

@@ -1,0 +1,138 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { acquireLane, assignment, laneRoot, primerPath, readRecord, rotation, savePrimer, taskRecords, type LaneState, type Primer } from "../src/core/workerLanes.ts";
+import { blankUsage, parseFirstRequest, usageDelta } from "../src/core/workerUsage.ts";
+import { readSpec } from "../src/core/spec.ts";
+import { projectId } from "../src/core/paths.ts";
+import { planDirectory, PLAN_FILE } from "../src/core/plan.ts";
+import { fixturePlan } from "./fixtures/plan.ts";
+
+const metadata = (task: string, domain = "provider-streaming", more = "") => `FORCE-Task: ${task}\nFORCE-Domain: ${domain}\n${more}\n## Objective\nImplement the next streaming behavior.\n`;
+
+test("lane assignment uses stable domain names and deliberate, bounded parallel slots", () => {
+  assert.equal(assignment(metadata("T1")).lane, assignment(metadata("T2")).lane);
+  assert.throws(() => assignment(metadata("T1", "p03-streaming-r20261201")), /stable domain/);
+  assert.throws(() => assignment(metadata("T1", "provider-streaming", "FORCE-Lane-Slot: 2")), /parallel lane/i);
+  assert.equal(assignment(metadata("T1", "provider-streaming", "FORCE-Lane-Slot: 2\nFORCE-Parallel-Reason: independent files")).lane, "provider-streaming--2");
+});
+
+test("rotation keeps the four-task, six-hour and 120k guards", () => {
+  const state: LaneState = { session: "local-one", tasks: 2, last: 0, failed: false, fingerprint: "one" };
+  assert.equal(rotation(state, "one", 1, { anchor: 120_000 }), null);
+  assert.equal(rotation(state, "one", 1, { anchor: 120_001 }), "context limit");
+  assert.equal(rotation(state, "one", 1, { anchor: null }), "context size unavailable");
+  assert.equal(rotation({ ...state, tasks: 4 }, "one", 1, { anchor: 1 }), "task limit");
+  assert.equal(rotation(state, "one", 21_600_001, { anchor: 1 }), "idle limit");
+  assert.equal(rotation(state, "different", 1, { anchor: 1 }), "context changed");
+  assert.match(rotation({ ...state, failed: true }, "one", 1, { anchor: 1 })!, /interrupted/);
+});
+
+test("usage accounting preserves missing values, separates writes and checks the session", () => {
+  const first = parseFirstRequest("INFO [local-other] API call #1: model=deepseek-v4.1-flash provider=opencode-go in=99 out=99\n" +
+    "INFO [local-one] API call #1: model=deepseek-v4.1-flash provider=opencode-go in=30 out=9 cache=12/30 write=3", "local-one");
+  assert.deepEqual(first, { ...blankUsage(), fresh: 15, cached: 12, written: 3, output: 9, modelCalls: 1, promptTokens: 30 });
+  assert.equal(parseFirstRequest("INFO [local-one] API call #1: model=deepseek-v4.1-flash provider=opencode-go in=30 out=9", "local-one")?.cached, null);
+  assert.equal(usageDelta(null, first, true), null);
+  assert.deepEqual(usageDelta({ ...blankUsage(), modelCalls: 1, fresh: 5 }, { ...first!, modelCalls: 2 }, true),
+    { ...blankUsage(), fresh: 10, modelCalls: 1 });
+});
+
+test("worker launcher resumes a domain, locks concurrent work, and rotates failed sessions without losing reviewed primers", async t => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "force-domain-worker-")));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const repo = join(temp, "project"), home = join(temp, "force"), hermes = join(temp, "hermes");
+  for (const dir of [repo, home, join(hermes, "logs")]) mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", repo]);
+  writeFileSync(join(repo, "dream_build.md"), "# Fixture\n\nStatus: APPROVED\n\nImplement behavior.\n");
+  const spec = readSpec(repo)!;
+  const project = projectId(repo);
+  const plan = fixturePlan(spec);
+  plan.phases[0].tasks = Array.from({ length: 7 }, (_, i) => ({ ...plan.phases[0].tasks[0], id: "T" + (i + 1) }));
+  const planDir = planDirectory(project, spec.hash, home);
+  mkdirSync(planDir, { recursive: true });
+  writeFileSync(join(planDir, PLAN_FILE), JSON.stringify(plan));
+  const hermesShim = join(temp, "hermes-cli");
+  const fake = fileURLToPath(new URL("./fixtures/fake-lane-hermes.ts", import.meta.url));
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  writeFileSync(hermesShim, "#!/bin/sh\nexec " + quote(process.execPath) + " --no-warnings " + quote(fake) + ' "$@"\n', { mode: 0o700 });
+  const worker = fileURLToPath(new URL("../runtime/domain-worker.ts", import.meta.url));
+  const validator = fileURLToPath(new URL("../runtime/check-plan.ts", import.meta.url));
+  const db = new DatabaseSync(join(hermes, "state.db"));
+  db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, cwd TEXT, model TEXT, billing_provider TEXT,
+    input_tokens INT, cache_read_tokens INT, cache_write_tokens INT, output_tokens INT, reasoning_tokens INT,
+    api_call_count INT, tool_call_count INT, model_config TEXT); ALTER TABLE sessions ADD COLUMN git_repo_root TEXT;`);
+  // Fixture driver deliberately uses a schema with a compatible extra column.
+  db.close();
+  writeFileSync(join(hermes, "logs", "agent.log"), "");
+  const env = { ...process.env, HERMES_HOME: hermes, FORCE_REPO: repo, FORCE_HOME_DIR: home,
+    FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: validator, FORCE_SPEC_HASH: spec.hash,
+    FORCE_PROJECT_ID: project, FORCE_HERMES_BIN: hermesShim, FORCE_RUN_ID: "r-fixture", FORCE_CLIENT_PATH: process.env.PATH };
+  const runArgs = async (args: string[], extras: NodeJS.ProcessEnv = {}) => {
+    const child = spawn(process.execPath, ["--no-warnings", worker, ...args], { cwd: repo, env: { ...env, ...extras }, stdio: ["ignore", "pipe", "pipe"] });
+    let detail = "";
+    child.stderr.on("data", chunk => { detail += chunk; });
+    child.stdout.resume();
+    return await new Promise<{ code: number | null; detail: string }>(resolve => child.once("close", code => resolve({ code, detail })));
+  };
+  const run = (task: number, domain?: string, more?: string, extras?: NodeJS.ProcessEnv) => {
+    const brief = join(repo, task + ".md"), output = join(repo, task + ".out");
+    writeFileSync(brief, metadata("T" + task, domain, more));
+    return runArgs([brief, output], extras);
+  };
+  const root = laneRoot(home, project);
+  const domain = "provider-streaming";
+  const first = await run(1);
+  assert.equal(first.code, 0, first.detail);
+  const firstRecord = taskRecords(root)[0];
+  assert.equal(firstRecord.mode, "fresh");
+  assert.equal(firstRecord.first?.written, 4);
+  execFileSync("git", ["-C", repo, "add", "dream_build.md"]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Approved fixture"]);
+  const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  Object.assign(plan.phases[0].tasks[0], { state: "verified", commits: [head], evidence: ["Reviewed and tested"] });
+  writeFileSync(join(planDir, PLAN_FILE), JSON.stringify(plan));
+  writeFileSync(join(repo, "primer.md"), "Verified design and exact test entry point.");
+  const promotion = await runArgs(["--primer", domain, "T1", join(repo, "primer.md")]);
+  assert.equal(promotion.code, 0, promotion.detail);
+  assert.equal(readRecord<Primer>(root, primerPath(spec.hash, domain))?.revision, 2);
+
+  const pause = join(temp, "launched");
+  const busy = run(2, domain, "", { FAKE_LANE_PAUSE: pause });
+  for (let i = 0; i < 100 && !existsSync(pause); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(existsSync(pause), "resumed worker started");
+  const [collision, parallel, independent] = await Promise.all([
+    run(3), run(4, domain, "FORCE-Lane-Slot: 2\nFORCE-Parallel-Reason: disjoint files"), run(5, "persistence"),
+  ]);
+  assert.match(collision.detail, /is busy/);
+  assert.equal(parallel.code, 0, parallel.detail);
+  assert.equal(independent.code, 0, independent.detail);
+  const second = await busy;
+  assert.equal(second.code, 0, second.detail);
+  const resumed = taskRecords(root).find(row => row.task === "T2")!;
+  assert.equal(resumed.mode, "resumed");
+  assert.equal(resumed.session, firstRecord.session);
+  assert.equal(resumed.usage?.fresh, 35);
+  assert.equal(resumed.prompt.stableHash, firstRecord.prompt.stableHash);
+  assert.doesNotMatch(readFileSync(join(repo, "2.out"), "utf8"), /Verified design and exact test entry point/);
+
+  const failure = await run(6, domain, "", { FAKE_LANE_FAIL: "1" });
+  assert.equal(failure.code, 12, failure.detail);
+  const next = await run(7);
+  assert.equal(next.code, 0, next.detail);
+  const recovered = taskRecords(root).find(row => row.task === "T7")!;
+  assert.notEqual(recovered.session, firstRecord.session);
+  assert.equal(recovered.mode, "fresh");
+  assert.match(recovered.rotation!, /failed or was interrupted/);
+  assert.match(readFileSync(join(repo, "7.out"), "utf8"), /Verified design and exact test entry point/);
+  assert.equal(savePrimer(root, "b".repeat(64), domain, "New approval", null).revision, 1);
+  const release = acquireLane(root, domain);
+  assert.throws(() => acquireLane(root, domain), /busy/);
+  release();
+});

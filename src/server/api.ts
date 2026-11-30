@@ -36,6 +36,7 @@ import {
 } from "../core/registry.ts";
 import { BASE_CSP, DASHBOARD_REVISION, htmlPolicy, loadDashboardBuild, type DashboardBuild } from "./dashboardBuild.ts";
 import { readPlan } from "../core/plan.ts";
+import { workerMetrics } from "./workerMetrics.ts";
 import { buildActivity, type ProjectActivity } from "./activity.ts";
 import {
   activityKinds, blockerMetrics, concurrency, gitStats, hermesLogEntries, orchestratorRecords, planSummaries,
@@ -360,6 +361,7 @@ function computeMetrics(ctx: ApiContext, reg: Registry | null, name: string, pro
   const telemetryFile = join(ctx.forceHome, "telemetry.db");
   const redact = ctx.redactor();
   switch (name) {
+    case "worker-tasks": return workerMetrics(ctx.forceHome, projects, range === "all" ? 0 : windowOf(range, null).from);
     case "usage": {
       const pick = (k: string): string | null => { const v = url.searchParams.get(k); return v === null || v === "" || v === "all" ? null : v; };
       const [source, kind, model, provider] = [pick("source"), pick("kind"), pick("model"), pick("provider")];

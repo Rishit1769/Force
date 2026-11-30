@@ -51,7 +51,7 @@ export function installWorkerLauncher(root: string, dir: string, env: Record<str
   const launcher = join(dir, "run-worker.sh");
   copyFileSync(join(root, "runtime", "run-worker.sh"), launcher);
   const hermes = env.FORCE_HERMES_BIN;
-  if (!isAbsolute(hermes) || !isAbsolute(env.FORCE_DS_BIN)) throw new Error("Worker client paths must be absolute.");
+  if (!isAbsolute(hermes)) throw new Error("Hermes client path must be absolute.");
   writeFileInside(dir, "worker.env", Object.entries(env)
     .map(([key, value]) => "export " + key + "=" + shellQuote(value)).join("\n") +
     "\nexport PATH=" + shellQuote(dir + ":" + env.FORCE_CLIENT_PATH) + "\n", 0o600);

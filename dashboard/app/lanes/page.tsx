@@ -1,4 +1,5 @@
 "use client";
+import { WorkerEfficiency } from "@/components/worker-efficiency";
 import { LanesInsights } from "@/components/insights";
 import { Rows3 as PageIcon } from "lucide-react";
 
@@ -30,6 +31,7 @@ export default function LanesPage(): React.ReactElement {
         subtitle="~/.local/state/ds/lanes/*.env · GET /api/lanes"
         actions={<SourceMeta at={src !== null && src.available ? src.at : null} stale={src !== null && src.available ? src.stale : undefined} />}
       />
+      <div className="mb-6"><WorkerEfficiency /></div>
       <div className="mb-6"><LanesInsights /></div>
       <Source<Lane[]>
         title="Lane state files"

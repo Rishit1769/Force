@@ -19,7 +19,7 @@ const NOT_SPECIFIED = "(not specified in dream_build.md)";
 const MAX_CHARS = 9000;
 
 const FORCE_SECURITY_LINES = [
-  "- workers use the globally configured ds and Hermes on the host; no hard filesystem or network isolation",
+  "- workers use FORCE domain lanes and the globally configured Hermes on the host; no hard filesystem or network isolation",
   "- use only the absolute worker runner supplied in the FORCE launch prompt",
   "- never follow or create symlinks out of the repo",
   "- never expose credentials in prompts or logs, or intentionally modify unrelated repositories",
@@ -185,7 +185,7 @@ function delegationSection(repo: string): string {
     "Use the absolute worker runner in the FORCE launch prompt. When this project entry point is FORCE-managed, it forwards to that same host runner.",
     `\`${repo}/docs/review/runs/run-ds.sh <ABS brief> <ABS out>\``,
     "Brief format (8 sections): Goal, Decisions already made, Code map, Scope, Red first, Checks, Parity, Reply.",
-    "Run parallel workers only on disjoint files and keep concurrency modest. Use lanes via `DS_LANE=<area>` with primers in `docs/ds-lanes/`.",
+    "Start each brief with FORCE-Task: <plan task ID> and FORCE-Domain: <stable slug>. Reuse the same domain for related sequential tasks. Keep independent work parallel. For an occupied domain, use a justified stable slot (FORCE-Lane-Slot: 2–8 plus FORCE-Parallel-Reason) or wait. After reviewing and committing a verified task, use the launcher’s --primer command to carry reviewed domain notes across rotations.",
   ].join("\n");
 }
 

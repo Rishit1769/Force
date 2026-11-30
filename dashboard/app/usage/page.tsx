@@ -1,4 +1,5 @@
 "use client";
+import { WorkerEfficiency } from "@/components/worker-efficiency";
 
 import { useMemo, useState } from "react";
 import { Coins, Database, Gauge, Layers, PhoneCall, Sparkles, Wrench } from "lucide-react";
@@ -30,7 +31,7 @@ export default function UsagePage(): React.ReactElement {
   const [sort, setSort] = useState<SortKey>("start");
   const u = usage.data;
   const t = u?.totals ?? {};
-  const prompt = (t.freshInput ?? 0) + (t.cachedInput ?? 0);
+  const prompt = (t.freshInput ?? 0) + (t.cachedInput ?? 0) + (t.cacheWrite ?? 0);
   const rate = useMemo(() => (u === null ? [] : u.series.map((row) => ({ t: row.t, perHour: ((row.total ?? 0) / u.window.bucketMs) * 3600_000 }))), [u]);
   const sessions = useMemo(() => {
     const list = [...(u?.sessions ?? [])];
@@ -39,10 +40,11 @@ export default function UsagePage(): React.ReactElement {
   }, [u, sort]);
   const windows = quotaWindows(u);
   const quotaLabels = [...new Set((u?.quota?.series ?? []).flatMap((row) => Object.keys(row).filter((k) => k !== "t")))];
-  const breakdown = (rows: NamedTokenRow[]): Record<string, unknown>[] => rows.slice(0, 8).map((r) => ({ name: SOURCE_LABEL[r.name] ?? r.name, freshInput: r.freshInput ?? 0, cachedInput: r.cachedInput ?? 0, output: r.output ?? 0 }));
+  const breakdown = (rows: NamedTokenRow[]): Record<string, unknown>[] => rows.slice(0, 8).map((r) => ({ name: SOURCE_LABEL[r.name] ?? r.name, freshInput: r.freshInput ?? 0, cachedInput: r.cachedInput ?? 0, cacheWrite: r.cacheWrite, output: r.output ?? 0 }));
   const tokenSeries = [
     { key: "freshInput", label: "Fresh input", color: "var(--color-c1)" },
     { key: "cachedInput", label: "Cached input", color: "var(--color-c2)" },
+    { key: "cacheWrite", label: "Cache writes", color: "var(--color-c3)" },
     { key: "output", label: "Output", color: "var(--color-c5)" },
   ];
 
@@ -61,14 +63,17 @@ export default function UsagePage(): React.ReactElement {
       <div className="mb-4">{filters}</div>
       <div className="space-y-6">
         <Grid columns={4} className="xl:grid-cols-7">
-          <Stat icon={Coins} label="Total tokens" value={compact(t.total ?? null)} hint="fresh + cached + output" />
+          <Stat icon={Coins} label="Total tokens" value={compact(t.total ?? null)} hint="fresh + reads + writes + output" />
           <Stat icon={Layers} label="Fresh input" value={compact(t.freshInput ?? null)} />
           <Stat icon={Database} label="Cached input" value={compact(t.cachedInput ?? null)} hint={prompt > 0 ? `${pct(((t.cachedInput ?? 0) / prompt) * 100)} of prompt tokens` : undefined} tone="accent" />
+          <Stat label="Cache writes" value={compact(t.cacheWrite)} />
           <Stat icon={Sparkles} label="Output" value={compact(t.output ?? null)} hint={t.reasoning ? `${compact(t.reasoning)} reasoning (included)` : undefined} />
           <Stat icon={PhoneCall} label="Model calls" value={compact(t.modelCalls ?? null)} />
           <Stat icon={Wrench} label="Tool calls" value={compact(t.toolCalls ?? null)} />
           <Stat label="Sessions" value={compact(t.sessions ?? null)} hint={(u?.unreported.length ?? 0) > 0 ? `${u?.unreported.length} not reported yet` : "with reported usage"} />
         </Grid>
+
+        <WorkerEfficiency project={project} range={range} />
 
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
           <div className="xl:col-span-2"><TokenTrend usage={u} loading={usage.loading} unavailable={usage.unavailable} height={260} /></div>
@@ -86,7 +91,7 @@ export default function UsagePage(): React.ReactElement {
 
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <CallsTrend usage={u} loading={usage.loading} height={220} />
-          <ChartCard title="Cache efficiency" description="Cached share of prompt tokens, by source" note="cached ÷ (fresh + cached) input. Hermes reports input excluding cache reads; Codex reports cached input as part of input (subtracted once); Claude reports cache reads separately." loading={usage.loading} empty={(u?.cache.length ?? 0) === 0} height={220}>
+          <ChartCard title="Cache efficiency" description="Cached share of prompt tokens, by source" note="cache reads ÷ (fresh + reads + reported writes). Hermes reports input excluding cache reads; Codex reports cached input as part of input (subtracted once); Claude reports cache reads separately." loading={usage.loading} empty={(u?.cache.length ?? 0) === 0} height={220}>
             <ul className="flex h-full flex-col justify-center gap-4">
               {(u?.cache ?? []).map((c) => (
                 <li key={c.name}>

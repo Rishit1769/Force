@@ -1,12 +1,12 @@
 # FORCE
 
 FORCE is a global CLI plus a local, read-only dashboard. It sits on top of the validated
-`dream_build.md → orchestrator → ds → DeepSeek worker` workflow (`~/ds-lab/WORKFLOW.md`).
+`dream_build.md → orchestrator → domain lane → DeepSeek worker` workflow (`~/ds-lab/WORKFLOW.md`).
 Claude Code (Opus 5.5, low effort) or Codex (GPT-6.2 Sol, low effort) runs headless as the orchestrator.
-Implementation is delegated to DeepSeek V4.1 Flash (medium reasoning, via Hermes and OpenCode Go) workers through the existing global `ds` wrapper and the main Hermes installation (`~/.hermes`, unchanged).
+Implementation is delegated to DeepSeek V4.1 Flash (medium reasoning, via Hermes and OpenCode Go) workers through the main Hermes installation (`~/.hermes`, unchanged).
 
 ## Install
-Requirements: macOS, Node ≥ 22.18 (host: 24.x), pnpm, git, plus `claude`, `codex`, `hermes` and `ds` on PATH. Docker is not used.
+Requirements: macOS, Node ≥ 22.18 (host: 24.x), pnpm, git, plus `claude`, `codex`, and `hermes` on PATH. Docker is not used.
 ```bash
 cd ~/force && pnpm install
 (cd dashboard && corepack pnpm@9.15.9 install --frozen-lockfile && corepack pnpm@9.15.9 build)
@@ -34,7 +34,37 @@ force dashboard
 
 ## Worker execution
 
-The orchestrator delegates through the absolute per-run worker launcher given in its prompt. It calls the global `ds` (Hermes → OpenCode Go → `deepseek-v4.1-flash`, medium reasoning) with the repository path and the brief's task scope, writes the worker output to the brief's `.out` file and ends it with an `EXIT=` line. Terminal output shows the current phase and task, orchestrator messages, worker launch and completion, test results, commits, retries and blockers. On launch, FORCE backs up and upgrades its original generated project runner; a custom project runner stays in place.
+The orchestrator delegates through the absolute per-run worker launcher given in its prompt. It calls the installed Hermes CLI (Hermes → OpenCode Go → `deepseek-v4.1-flash`, medium reasoning) with the repository path and the brief's task scope, writes the worker output to the brief's `.out` file and ends it with an `EXIT=` line. Terminal output shows the current phase and task, orchestrator messages, worker launch and completion, test results, commits, retries and blockers. On launch, FORCE backs up and upgrades its original generated project runner; a custom project runner stays in place.
+
+### Persistent worker domains
+
+Begin each brief with `FORCE-Task: <plan task ID>` and `FORCE-Domain: <stable slug>`.
+Sequential tasks reuse a compatible Hermes session in that domain. Independent
+tasks can run on other domains or a justified stable slot using
+`FORCE-Lane-Slot: 2` and `FORCE-Parallel-Reason: <reason>`. Each lane and each
+task is locked during execution. If a process is forcibly killed and a lock
+remains, FORCE refuses to reclaim it automatically. An independent task can
+use a justified parallel slot. Retrying the same abandoned task requires
+checking that the old launcher and its Hermes child are gone before clearing
+its stale locks.
+
+FORCE seeds primers from the approved plan and stores them under
+`~/.force/domain-workers/<project-id>/primers/<spec-hash>/`. After reviewing,
+verifying and committing a task, use the per-run worker launcher with
+`--primer <domain> <verified task ID> <absolute notes file>` to save a concise
+replacement. Existing compatible sessions keep their pinned revision. The new
+revision applies on the next fresh session. Changes to the approved spec or
+runtime compatibility rotate the lane. The four-task, six-hour and 120k context
+rotation limits remain in place.
+
+The Usage, Lanes and Project Command Centre pages display task-boundary records
+separately from historical session totals. First-request figures depend on
+Hermes logging the request. Unavailable values are omitted. Go allowance is
+shown only from provider-reported data and cannot be derived from token counts.
+
+The launcher is copied at run startup. Existing runs and the global `ds`
+installation keep their current behavior. Domain lanes take effect on the next
+FORCE launch and do not import legacy `ds` session state.
 
 ### Execution model and its limits
 

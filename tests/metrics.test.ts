@@ -29,19 +29,19 @@ test("usage totals never double-count cached or reasoning tokens; unreported run
   const now = Date.UTC(2026, 0, 2, 12, 0, 0);
   const win = windowOf("1h", null, now);
   const records = [
-    rec({ id: "a", start: now - 30 * 60_000, tokens: { freshInput: 100, cachedInput: 900, output: 50, reasoning: 20 } }),
+    rec({ id: "a", start: now - 30 * 60_000, tokens: { freshInput: 100, cachedInput: 900, cacheWrite: 25, output: 50, reasoning: 20 } }),
     rec({ id: "b", kind: "orchestrator", source: "codex", start: now - 10 * 60_000, tokens: { freshInput: 10, cachedInput: 90, output: 5, reasoning: 1 } }),
     rec({ id: "c", kind: "orchestrator", source: "codex", start: now - 5 * 60_000, reported: false }),
     rec({ id: "old", start: now - 3 * 3600_000, tokens: { freshInput: 1e6, cachedInput: 0, output: 0, reasoning: 0 } }),
   ];
   const m = usageMetrics(records, win);
-  assert.equal(m.totals.total, 100 + 900 + 50 + 10 + 90 + 5, "total = fresh + cached + output");
+  assert.equal(m.totals.total, 100 + 900 + 25 + 50 + 10 + 90 + 5, "total = fresh + cached + output");
   assert.equal(m.totals.reasoning, 21, "reasoning is reported, not added to total");
   assert.equal(m.totals.sessions, 2);
   assert.deepEqual(m.unreported.map((u) => u.id), ["c"]);
   assert.equal(m.series.reduce((n, r) => n + (r.total ?? 0), 0), m.totals.total, "series sums to the total");
   const cache = Object.fromEntries(m.cache.map((c) => [c.name, c.ratio]));
-  assert.equal(cache["opencode-go"], 0.9);
+  assert.equal(cache["opencode-go"], 900 / 1025);
   assert.equal(cache.codex, 0.9);
 });
 
@@ -60,7 +60,7 @@ test("runUsage treats Codex cached_input_tokens as part of input and Claude resu
   const claude = join(dir, "claude.jsonl");
   writeFileSync(claude, JSON.stringify({ type: "result", num_turns: 7, usage: { input_tokens: 40, cache_creation_input_tokens: 60, cache_read_input_tokens: 5000, output_tokens: 900 } }) + "\n");
   const c = runUsage(run("r-claude", claude), null);
-  assert.deepEqual(c?.tokens, { freshInput: 100, cachedInput: 5000, output: 900, reasoning: 0 });
+  assert.deepEqual(c?.tokens, { freshInput: 40, cacheWrite: 60, cachedInput: 5000, output: 900, reasoning: 0 });
 });
 
 test("concurrency is the true peak of simultaneous intervals, not bucket overlap", () => {

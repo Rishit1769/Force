@@ -1,4 +1,5 @@
 "use client";
+import { WorkerEfficiency } from "@/components/worker-efficiency";
 
 import Link from "next/link";
 import { useState } from "react";
@@ -27,6 +28,7 @@ interface CommandData {
 const tokenSeries = [
   { key: "freshInput", label: "Fresh input", color: "#8d95f2" },
   { key: "cachedInput", label: "Cached input", color: "#61bcd1" },
+  { key: "cacheWrite", label: "Cache writes", color: "#f0b778" },
   { key: "output", label: "Output", color: "#63c6a4" },
 ];
 
@@ -71,6 +73,7 @@ function ProjectCommand({ id }: { id: string }) {
       <Panel title="Agent execution timeline"><ProjectTimeline project={project} now={now} />{!project.orchestrator?.startedAt && <p className="text-sm text-muted">No agent executions recorded.</p>}</Panel>
       <Panel title="Phase and task progress"><ProjectProgress project={project} now={now} /></Panel>
       {data && <ProjectPlan data={data} project={latest ?? project} />}
+      <WorkerEfficiency project={id} />
       <ProjectAnalytics id={id} resources={data?.resources ?? null} />
     </> : !error && <p className="text-sm text-muted">Loading project activity…</p>}
   </div>;

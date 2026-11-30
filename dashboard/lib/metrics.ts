@@ -6,7 +6,7 @@ import type { Src } from "@/lib/types";
 export interface MetricWindow { range: string; from: number; to: number; bucketMs: number }
 
 export interface TokenRow {
-  freshInput?: number; cachedInput?: number; output?: number; reasoning?: number; total?: number;
+  freshInput?: number; cachedInput?: number; cacheWrite?: number; output?: number; reasoning?: number; total?: number;
   modelCalls?: number; toolCalls?: number; sessions?: number;
 }
 export type NamedTokenRow = TokenRow & { name: string };
@@ -97,4 +97,4 @@ export function useMetric<T>(name: string, params: Record<string, string | null 
   };
 }
 
-export const tokenTotal = (r: TokenRow): number => (r.freshInput ?? 0) + (r.cachedInput ?? 0) + (r.output ?? 0);
+export const tokenTotal = (r: TokenRow): number => (r.freshInput ?? 0) + (r.cachedInput ?? 0) + (r.cacheWrite ?? 0) + (r.output ?? 0);

@@ -75,6 +75,7 @@ export function TokenTrend({ usage, loading, unavailable, height = 240, bySource
           : <TimeAreaChart data={usage.series} bucketMs={usage.window.bucketMs} series={[
             { key: "freshInput", label: "Fresh input", color: "var(--color-c1)" },
             { key: "cachedInput", label: "Cached input", color: "var(--color-c2)" },
+            { key: "cacheWrite", label: "Cache writes", color: "var(--color-c3)" },
             { key: "output", label: "Output", color: "var(--color-c5)" },
           ]} />
       ) : null}

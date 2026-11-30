@@ -12,7 +12,6 @@ import {
   copyFileSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -84,13 +83,11 @@ export function defaultLaunchDeps(): LaunchDeps {
       ) as unknown,
     which: (bin) => {
       try {
-        const paths = execFileSync("which", bin === "ds" ? ["-a", bin] : [bin], {
+        const paths = execFileSync("which", [bin], {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
         }).trim().split("\n").filter(Boolean);
-        if (bin !== "ds") return paths[0] ?? null;
-        const oldShim = join(forceHome(), "bin", "ds");
-        return paths.find((path) => path !== oldShim && realpathSync(path) !== oldShim) ?? null;
+        return paths[0] ?? null;
       } catch {
         return null;
       }
@@ -332,7 +329,7 @@ async function launchOnce(
 
     // ---- 4. binaries -----------------------------------------------------
     const binaries = new Map<string, string>();
-    for (const bin of [orch, "hermes", "ds"]) {
+    for (const bin of [orch, "hermes"]) {
       const found = deps.which(bin);
       if (found === null) {
         warn(bin + " not found on PATH.");
@@ -412,10 +409,10 @@ async function launchOnce(
     // Give this run a read-only copy of its plan tools outside that checkout.
     const planTools = join(runDir, "plan-tools");
     for (const rel of [
-      "runtime/check-plan.ts", "runtime/worker.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
+      "runtime/check-plan.ts", "runtime/domain-worker.ts", "src/core/workerLanes.ts", "src/core/workerUsage.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
       "src/core/safefs.ts", "src/core/spec.ts", "docs/implementation-plan.md",
     ]) {
-      const target = join(planTools, rel);
+      const target = join(planTools, rel === "runtime/domain-worker.ts" ? "runtime/worker.ts" : rel);
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
       copyFileSync(join(installDir, rel), target);
     }
@@ -427,11 +424,11 @@ async function launchOnce(
       FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
       FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
       FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker.ts"),
-      FORCE_DS_BIN: binaries.get("ds")!, FORCE_HERMES_BIN: binaries.get("hermes")!,
+      FORCE_HERMES_BIN: binaries.get("hermes")!,
       FORCE_CLIENT_PATH: io.env.PATH ?? "",
     });
     writeFileInside(runDir, "runtime.json", JSON.stringify({ projectId: id, runId,
-      execution: "local host", hermesHome: projectHome, worker: binaries.get("ds"),
+      execution: "local host", hermesHome: projectHome, worker: binaries.get("hermes"), laneProtocol: "domain-v1",
       isolation: false }, null, 2), 0o600);
     if (startup.signal.aborted) return 130;
     if (readSpec(repo)?.hash !== spec.hash) {
@@ -439,7 +436,7 @@ async function launchOnce(
       warn("dream_build.md changed before launch. Re-approve with force init.");
       return 3;
     }
-    say("Workers: global ds → Hermes → DeepSeek V4.1 Flash (medium), local host execution.");
+    say("Workers: project domain lanes → Hermes → DeepSeek V4.1 Flash (medium), local host execution.");
 
     // ---- 13. prompt ------------------------------------------------------
     const promptKind: PromptKind =

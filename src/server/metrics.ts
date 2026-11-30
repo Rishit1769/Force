@@ -7,7 +7,7 @@
  *  - Hermes: input excludes cache reads (Hermes normalises it so); reasoning ⊆ output.
  *  - Codex:  cached_input_tokens ⊆ input_tokens; reasoning_output_tokens ⊆ output_tokens.
  *  - Claude: input_tokens excludes cache_read/cache_creation.
- *  total = freshInput + cachedInput + output. Reasoning is reported "of output".
+ *  total = freshInput + cachedInput + cacheWrite + output. Reasoning is reported "of output".
  * Session/run totals are attributed to the session/run start (Hermes keeps totals per
  * session, not per call); interval charts say so.
  */
@@ -42,7 +42,7 @@ export function windowOf(range: string | null, earliest: number | null, now = Da
 
 // ---------------------------------------------------------------- token records
 
-export interface TokenSet { freshInput: number; cachedInput: number; output: number; reasoning: number }
+export interface TokenSet { freshInput: number; cachedInput: number; cacheWrite?: number; output: number; reasoning: number }
 export interface UsageRecord {
   id: string;
   kind: "worker" | "orchestrator";
@@ -61,7 +61,7 @@ export interface UsageRecord {
   reported: boolean;
 }
 
-const total = (t: TokenSet): number => t.freshInput + t.cachedInput + t.output;
+const total = (t: TokenSet): number => t.freshInput + t.cachedInput + (t.cacheWrite ?? 0) + t.output;
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 function ownerOf(projects: Project[], cwd: string | null): Project | undefined {
@@ -76,8 +76,10 @@ export function workerRecords(hermesHome: string, projects: Project[]): UsageRec
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(file, { readOnly: true });
+    const columns = db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[];
+    const writes = columns.some(column => column.name === "cache_write_tokens") ? "cache_write_tokens" : "NULL AS cache_write_tokens";
     const rows = db.prepare(
-      `SELECT id, started_at, ended_at, model, cwd, input_tokens, output_tokens, cache_read_tokens, reasoning_tokens,
+      `SELECT id, started_at, ended_at, model, cwd, input_tokens, output_tokens, cache_read_tokens, ${writes}, reasoning_tokens,
               api_call_count, tool_call_count, json_extract(model_config, '$.gateway_runtime.provider') AS provider
        FROM sessions WHERE cwd IS NOT NULL`,
     ).all() as Record<string, unknown>[];
@@ -93,11 +95,11 @@ export function workerRecords(hermesHome: string, projects: Project[]): UsageRec
         model: typeof row.model === "string" ? row.model : null,
         provider: typeof row.provider === "string" ? row.provider : null,
         start, end: row.ended_at === null ? null : num(row.ended_at) * 1000,
-        tokens: { freshInput: num(row.input_tokens), cachedInput: num(row.cache_read_tokens), output: num(row.output_tokens), reasoning: num(row.reasoning_tokens) },
+        tokens: { freshInput: num(row.input_tokens), cachedInput: num(row.cache_read_tokens), cacheWrite: typeof row.cache_write_tokens === "number" ? row.cache_write_tokens : undefined, output: num(row.output_tokens), reasoning: num(row.reasoning_tokens) },
         modelCalls: typeof row.api_call_count === "number" ? row.api_call_count : null,
         toolCalls: typeof row.tool_call_count === "number" ? row.tool_call_count : null,
         label: String(row.id),
-        reported: true,
+        reported: [row.input_tokens, row.cache_read_tokens, row.cache_write_tokens, row.output_tokens].some(value => typeof value === "number" && value > 0),
       });
     }
     return records;
@@ -139,7 +141,8 @@ export function runUsage(run: Run, repo: string | null): RunUsage | null {
     } else if (event.type === "result") {
       // Claude's result usage is the session total for that invocation.
       lastClaude = {
-        freshInput: num(usage.input_tokens) + num(usage.cache_creation_input_tokens),
+        freshInput: num(usage.input_tokens),
+        cacheWrite: typeof usage.cache_creation_input_tokens === "number" ? usage.cache_creation_input_tokens : undefined,
         cachedInput: num(usage.cache_read_input_tokens), output: num(usage.output_tokens), reasoning: 0,
       };
       turns += num(event.num_turns);
@@ -178,11 +181,12 @@ export function orchestratorRecords(reg: Registry, projects: Project[]): UsageRe
 function addTo(target: Record<string, number>, t: TokenSet, calls: number | null, tools: number | null): void {
   target.freshInput = (target.freshInput ?? 0) + t.freshInput;
   target.cachedInput = (target.cachedInput ?? 0) + t.cachedInput;
+  if (t.cacheWrite !== undefined) target.cacheWrite = (target.cacheWrite ?? 0) + t.cacheWrite;
   target.output = (target.output ?? 0) + t.output;
   target.reasoning = (target.reasoning ?? 0) + t.reasoning;
   target.total = (target.total ?? 0) + total(t);
-  target.modelCalls = (target.modelCalls ?? 0) + (calls ?? 0);
-  target.toolCalls = (target.toolCalls ?? 0) + (tools ?? 0);
+  if (calls !== null) target.modelCalls = (target.modelCalls ?? 0) + calls;
+  if (tools !== null) target.toolCalls = (target.toolCalls ?? 0) + tools;
   target.sessions = (target.sessions ?? 0) + 1;
 }
 
@@ -213,7 +217,7 @@ export function usageMetrics(records: UsageRecord[], win: Window) {
   const cache = bySource.map((s) => ({
     name: s.name,
     // cached share of all prompt tokens (fresh + cached); valid for all three sources as normalised above
-    ratio: (s.freshInput ?? 0) + (s.cachedInput ?? 0) > 0 ? (s.cachedInput ?? 0) / ((s.freshInput ?? 0) + (s.cachedInput ?? 0)) : null,
+    ratio: (s.freshInput ?? 0) + (s.cachedInput ?? 0) > 0 ? (s.cachedInput ?? 0) / ((s.freshInput ?? 0) + (s.cachedInput ?? 0) + (s.cacheWrite ?? 0)) : null,
   }));
   return {
     window: win,

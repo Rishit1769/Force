@@ -121,7 +121,7 @@ test("renderBlock includes the fixed security and verification lines", (t) => {
   const { render } = setup(t);
   const out = render();
 
-  assert.match(out, /workers use the globally configured ds and Hermes on the host/);
+  assert.match(out, /workers use FORCE domain lanes and the globally configured Hermes on the host/);
   assert.match(out, /use only the absolute worker runner supplied in the FORCE launch prompt/);
   assert.match(out, /never follow or create symlinks out of the repo/);
   assert.match(out, /never push/);
@@ -129,8 +129,8 @@ test("renderBlock includes the fixed security and verification lines", (t) => {
     out,
     /Verify independently: git diff --stat within scope, read risky hunks, run the tests yourself, then the full suite\. Never trust a worker's 'all green'\./,
   );
-  assert.match(out, /DS_LANE=<area>/);
-  assert.match(out, /docs\/ds-lanes\//);
+  assert.match(out, /FORCE-Domain: <stable slug>/);
+  assert.match(out, /--primer/);
 });
 
 test("renderBlock uses the orchestrator wording", (t) => {

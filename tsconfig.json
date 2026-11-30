@@ -10,5 +10,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["src", "tests", "bin"]
+  "include": ["src", "tests", "bin", "runtime"]
 }
