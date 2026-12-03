@@ -53,7 +53,7 @@ const NodeCard = memo(function NodeCard({ data, selected }: NodeProps<AgentNode>
         </span>
       </p>
       <strong className="block truncate text-sm" title={agent.model ?? agent.name}>{agent.model ?? agent.name}</strong>
-      <p className="truncate text-xs text-muted">{agent.provider ?? (agent.model ? agent.name : "Model unreported")}{agent.effort ? " · " + agent.effort + " effort" : ""}</p>
+      <p className="truncate text-xs text-muted">{agent.provider ?? (agent.model ? agent.name : "Model unreported")}{agent.effort ? " · " + agent.effort + (agent.effortSource === "hermes-argument" ? " sent to Hermes" : " configured") : ""}</p>
       <p className="mt-2 truncate text-xs" title={agent.task?.description ?? agent.objective ?? undefined}>{agent.task?.description ?? agent.runningTasks[0]?.description ?? agent.objective ?? "No task recorded"}</p>
       <p className="truncate text-xs text-muted" title={activitySentence(agent)}>{activitySentence(agent)}</p>
       <p className="mt-2 flex justify-between text-xs text-muted"><span>{elapsed}</span><span>{token ? compact(token.output) + " output tokens" : "Tokens unreported"}</span></p>

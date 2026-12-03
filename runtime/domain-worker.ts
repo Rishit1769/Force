@@ -8,8 +8,8 @@ import { readFileInside, resolveInside, writeFileInside } from "../src/core/safe
 import { readPlan } from "../src/core/plan.ts";
 import { readSpec } from "../src/core/spec.ts";
 import {
-  acquireLane, assignment, hashText, laneRoot, MODEL, primerPath, PROVIDER, readRecord,
-  recordTask, rotation, savePrimer, TOOLSETS, validDomain, writeRecord, type LaneState, type Primer,
+  acquireLane, assignment, hashText, laneRoot, MODEL, primerPath, PROVIDER, REASONING, readRecord,
+  recordTask, rotation, savePrimer, TOOLSETS, validDomain, workerReasoning, writeRecord, type LaneState, type Primer,
 } from "../src/core/workerLanes.ts";
 import { firstRequest, logPosition, sessionUsage, usageDelta } from "../src/core/workerUsage.ts";
 import { buildRedactor } from "../src/core/redact.ts";
@@ -109,10 +109,13 @@ function checkoutIdentity(): string {
 async function runWorker(root: string, chosen: ReturnType<typeof assignment>, primer: Primer, brief: string,
   briefRel: string, output: string, outputRel: string, task: string): Promise<number> {
   const exe = env.FORCE_HERMES_BIN!;
-  const fingerprint = hashText(JSON.stringify([specHash, hashText(stableRules), MODEL, PROVIDER, TOOLSETS, "medium", hermesHome,
+  const context = [hermesHome,
     fileIdentity(exe), fileIdentity(join(hermesHome, "config.yaml")),
     fileIdentity(join(hermesHome, "hermes-agent", "run_agent.py")),
-    checkoutIdentity()]));
+    checkoutIdentity()];
+  const scope = [specHash, hashText(stableRules), MODEL, PROVIDER, TOOLSETS];
+  const fingerprint = hashText(JSON.stringify([...scope, ...context]));
+  const hermesEffort = workerReasoning(env);
   const path = join("lanes", chosen.lane + ".json");
   const stored = readRecord<LaneState>(root, path);
   const before = stored?.session ? sessionUsage(hermesHome, stored.session, repo) : null;
@@ -120,7 +123,11 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
     entry.usage.modelCalls, entry.usage.toolCalls])) : null;
   const pinnedPrimer = stored?.primerRevision === undefined ? null : readRecord<Primer>(root,
     primerPath(specHash, chosen.domain).replace(/\.json$/, "." + stored.primerRevision + ".json"));
-  const reason = rotation(stored, fingerprint, Date.now(), before)
+  // Hermes applies the reasoning flag per invocation, even when resuming.
+  const compatibleFingerprint = stored && ["medium", REASONING].some(effort =>
+    stored.fingerprint === hashText(JSON.stringify([...scope, effort, ...context])))
+    ? stored.fingerprint : fingerprint;
+  const reason = rotation(stored, compatibleFingerprint, Date.now(), before)
     ?? (stored?.witness !== witness(before) ? "session changed outside FORCE" : pinnedPrimer === null ? "pinned primer unavailable" : null);
   const applied = reason === null ? pinnedPrimer! : primer;
   const stable = stableRules + "\n\n## Domain primer (revision " + applied.revision + ")\n" + applied.text;
@@ -148,18 +155,23 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
     log(line);
   };
   const args = ["chat", "--query-file", "-", "-Q", "--provider", PROVIDER, "-m", MODEL,
-    "-t", TOOLSETS, "--reasoning", "medium", ...(resume ? ["--resume", resume] : [])];
+    "-t", TOOLSETS, "--reasoning", hermesEffort, ...(resume ? ["--resume", resume] : [])];
   const recordBase = { id, project, run: env.FORCE_RUN_ID!, specHash, task: chosen.task, domain: chosen.domain, lane: chosen.lane,
-    model: MODEL, started, rotation: reason, contextBefore: resume ? before?.anchor ?? null : null };
+    model: MODEL, brief: briefRel, started, rotation: reason, contextBefore: resume ? before?.anchor ?? null : null };
   const promptEvidence = { stableHash: hashText(stable), stableBytes: Buffer.byteLength(stable),
     submittedHash: hashText(prompt), submittedBytes: Buffer.byteLength(prompt) };
-  recordTask(root, { ...recordBase, durationMs: null, session: resume, mode: "unconfirmed", exit: null,
+  const pending = { ...recordBase, durationMs: null, session: resume, mode: "unconfirmed", exit: null,
     verificationAtExit: "no exit recorded", contextAfter: null, first: null, usage: null,
-    prompt: { ...promptEvidence, systemHash: null, systemBytes: null, toolsHash: null, toolsBytes: null } });
+    prompt: { ...promptEvidence, systemHash: null, systemBytes: null, toolsHash: null, toolsBytes: null } } as const;
+  recordTask(root, pending);
   const child = spawn(exe, args, { cwd: repo,
     env: { ...env, PATH: dirname(exe) + ":" + env.FORCE_CLIENT_PATH },
     detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
-  writeFileInside(recordDir, relative(recordDir, record), JSON.stringify({ ...recordData, childPid: child.pid }), 0o600);
+  const invocation = child.pid === undefined ? {} : { hermesEffort };
+  if (child.pid !== undefined) {
+    recordTask(root, { ...pending, ...invocation });
+    writeFileInside(recordDir, relative(recordDir, record), JSON.stringify({ ...recordData, ...invocation, childPid: child.pid }), 0o600);
+  }
   process.stdout.write("Worker launched: " + briefRel + " (pid " + child.pid + ")\n");
   let stopping = false;
   const stop = () => {
@@ -189,7 +201,7 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
     writeRecord(root, path, { session, tasks: (resume ? stored!.tasks : 0) + (status === 0 && confirmed ? 1 : 0),
       last: Date.now(), failed: status !== 0 || !confirmed, fingerprint, witness: witness(after), primerRevision: applied.revision });
     recordTask(root, {
-      ...recordBase, durationMs: Date.now() - Date.parse(started), session,
+      ...recordBase, ...invocation, durationMs: Date.now() - Date.parse(started), session,
       mode: confirmed ? (resume ? "resumed" : "fresh") : "unconfirmed", exit: status,
       verificationAtExit: status === 0 ? "pending orchestrator review" : "worker failed", contextAfter: after?.anchor ?? null,
       first: confirmed && session ? firstRequest(hermesHome, boundary, session) : null,

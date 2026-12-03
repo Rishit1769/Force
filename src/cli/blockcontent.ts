@@ -20,6 +20,7 @@ const MAX_CHARS = 9000;
 
 const FORCE_SECURITY_LINES = [
   "- workers use FORCE domain lanes and the globally configured Hermes on the host; no hard filesystem or network isolation",
+  "- DeepSeek V4.1 Flash uses OpenCode Go with low reasoning by default. Use the reasoning configuration in the current FORCE launch prompt",
   "- use only the absolute worker runner supplied in the FORCE launch prompt",
   "- never follow or create symlinks out of the repo",
   "- never expose credentials in prompts or logs, or intentionally modify unrelated repositories",

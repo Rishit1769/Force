@@ -6,6 +6,7 @@ import { pidAlive } from "./lock.ts";
 export interface WorkerProcess {
   pid: number;
   childPid?: number;
+  hermesEffort?: string;
   repo: string;
   runId: string;
   executor: string;

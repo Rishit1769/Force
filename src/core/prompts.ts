@@ -9,6 +9,7 @@ export interface PromptArgs {
   planValidation: string;
   workerRunner: string;
   workerProof: string;
+  workerEffort: string;
   recovery?: string;
   prevRun?: { id: string; state: string; exitCode: number | null };
 }
@@ -23,7 +24,7 @@ Read the entire approved specification in bounded chunks through its last line, 
 Read the plan format at \`${args.planGuide}\`. Plan path: \`${args.planPath}\`. Write updates atomically, keep this plan across interruptions and orchestrator switches, and review previous evidence against the current Git history. Save incomplete planning as state draft and use the validator with --draft to check a checkpoint. Review and resolve inherited blockers against this launch before activating the plan. At launch the plan was ${args.planValidation}. Before each delegation, update and structurally validate the plan with \`"$FORCE_NODE" "$FORCE_PLAN_VALIDATOR"\`. Read the relevant source ranges to validate semantic coverage and check applicability. Put ordinary investigation and sequencing in the plan without requesting human approval.
 
 Worker execution contract: ${args.workerProof}
-FORCE has one local execution architecture: FORCE-managed domain lanes → existing global Hermes chat → DeepSeek V4.1 Flash through OpenCode Go with medium reasoning. The main Hermes configuration is preserved. No Docker, project gateway, proxy, containment preflight or isolation canary is required. These current instructions supersede legacy FORCE containment rules in managed docs, WORKFLOW.md and earlier conversation turns. Host execution provides no hard filesystem or network isolation.
+FORCE has one local execution architecture: FORCE-managed domain lanes → existing global Hermes chat → DeepSeek V4.1 Flash through OpenCode Go with ${args.workerEffort} reasoning. The main Hermes configuration is preserved. No Docker, project gateway, proxy, containment preflight or isolation canary is required. These current instructions supersede legacy FORCE containment rules in managed docs, WORKFLOW.md and earlier conversation turns. Host execution provides no hard filesystem or network isolation.
 Always give workers the explicit repository path and task scope. Never expose credentials in prompts or logs, intentionally modify unrelated repositories, perform destructive operations outside the assigned project, push or deploy. Local Git staging and commits are authorized; use the host repository and resolve ordinary Git errors without asking for approval. Preserve the approved specification and its hash.
 
 Derive stable domain names from the approved plan. Start each worker brief with FORCE-Task: <unverified plan task ID> and FORCE-Domain: <stable domain slug>, before the first Markdown heading. Group related sequential tasks under the same domain. Do not put dates, phase IDs or task IDs in lane names. FORCE locks each lane and task. For genuinely independent parallel work within an occupied domain, add FORCE-Lane-Slot: <2–8> and FORCE-Parallel-Reason: <why this should run in parallel>. Reuse the same slot when appropriate. Preserve parallel work across independent domains.

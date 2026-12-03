@@ -294,7 +294,7 @@ test("claude argv is exact and the child env is pinned", async () => {
     ]);
     const env = options.env as NodeJS.ProcessEnv;
     assert.equal(env.HERMES_HOME, ctx.projectHome);
-    assert.equal(env.DS_REASONING, "medium");
+    assert.equal(env.DS_REASONING, "low");
     assert.equal(env.FORCE_PROJECT_ID, ctx.id);
     assert.equal(env.FORCE_SPEC_HASH, ctx.specHash);
     assert.equal(env.FORCE_PLAN_VALIDATOR, join(runDir, "plan-tools", "runtime", "check-plan.ts"));
@@ -308,6 +308,8 @@ test("claude argv is exact and the child env is pinned", async () => {
     const runtime = JSON.parse(readFileSync(join(runDir, "runtime.json"), "utf8"));
     assert.equal(runtime.projectId, ctx.id);
     assert.equal(runtime.isolation, false);
+    assert.equal(runtime.workerEffort, "low");
+    assert.match(readFileSync(join(runDir, "prompt.md"), "utf8"), /OpenCode Go with low reasoning/);
     assert.equal(runtime.hermesHome, env.HERMES_HOME);
     assert.equal(options.cwd, ctx.repo);
     assert.equal(existsSync(join(runDir, "claude-settings.json")), false);
@@ -366,8 +368,10 @@ test("codex argv uses explicit host execution and pinned model", async () => {
   try {
     const r = await launch(ctx, "codex", []);
     assert.equal(r.spawned.length, 3);
-    const { command, args } = r.spawned[0];
+    const { command, args, options } = r.spawned[0];
     assert.equal(command, "codex");
+    assert.equal(options.env?.DS_REASONING, "low");
+    assert.match(readFileSync(join(options.env!.FORCE_RUN_DIR!, "prompt.md"), "utf8"), /OpenCode Go with low reasoning/);
     assert.equal(args[0], "exec");
     assert.ok(!args.includes("dslab"));
     assert.ok(args.includes(ctx.repo));

@@ -53,7 +53,9 @@ export function installWorkerLauncher(root: string, dir: string, env: Record<str
   const hermes = env.FORCE_HERMES_BIN;
   if (!isAbsolute(hermes)) throw new Error("Hermes client path must be absolute.");
   writeFileInside(dir, "worker.env", Object.entries(env)
-    .map(([key, value]) => "export " + key + "=" + shellQuote(value)).join("\n") +
+    .map(([key, value]) => key === "DS_REASONING"
+      ? 'if [ -z "${DS_REASONING:-}" ]; then export DS_REASONING=' + shellQuote(value) + "; fi"
+      : "export " + key + "=" + shellQuote(value)).join("\n") +
     "\nexport PATH=" + shellQuote(dir + ":" + env.FORCE_CLIENT_PATH) + "\n", 0o600);
   return launcher;
 }

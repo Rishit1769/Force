@@ -53,7 +53,7 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   const spec = readSpec(repo)!;
   const project = projectId(repo);
   const plan = fixturePlan(spec);
-  plan.phases[0].tasks = Array.from({ length: 7 }, (_, i) => ({ ...plan.phases[0].tasks[0], id: "T" + (i + 1) }));
+  plan.phases[0].tasks = Array.from({ length: 8 }, (_, i) => ({ ...plan.phases[0].tasks[0], id: "T" + (i + 1) }));
   const planDir = planDirectory(project, spec.hash, home);
   mkdirSync(planDir, { recursive: true });
   writeFileSync(join(planDir, PLAN_FILE), JSON.stringify(plan));
@@ -131,6 +131,16 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   assert.equal(recovered.mode, "fresh");
   assert.match(recovered.rotation!, /failed or was interrupted/);
   assert.match(readFileSync(join(repo, "7.out"), "utf8"), /Verified design and exact test entry point/);
+  for (const task of [1, 2, 4, 5, 6, 7]) {
+    assert.match(readFileSync(join(repo, task + ".out"), "utf8"), /"effort":"low"/);
+    assert.equal(taskRecords(root).find(row => row.task === "T" + task)?.hermesEffort, "low");
+  }
+  const overridden = await run(8, domain, "", { DS_REASONING: "high" });
+  assert.equal(overridden.code, 0, overridden.detail);
+  const manual = taskRecords(root).find(row => row.task === "T8");
+  assert.equal(manual?.session, recovered.session);
+  assert.equal(manual?.hermesEffort, "high");
+  assert.match(readFileSync(join(repo, "8.out"), "utf8"), /"effort":"high"/);
   assert.equal(savePrimer(root, "b".repeat(64), domain, "New approval", null).revision, 1);
   const release = acquireLane(root, domain);
   assert.throws(() => acquireLane(root, domain), /busy/);

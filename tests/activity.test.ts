@@ -196,7 +196,9 @@ test("buildActivity assembles parallel, finished, failed and interrupted agents 
   reg.insertRun({ id: "r1", projectId: "p1", orchestrator: "codex", promptKind: "start", sessionId: null, eventsPath: events,
     model: "gpt-6.2-sol", effort: "low", pid: 424242, startedAt: new Date((startSec - 10) * 1000).toISOString() });
 
-  const liveRecord = { pid: 1234, repo, runId: "r1", executor: "x", brief: join(repo, "docs/review/briefs/c.md"), startedAt: new Date(startSec * 1000).toISOString() };
+  const runtimeFile = join(forceHome, "runs/r1/runtime.json");
+  writeFileSync(runtimeFile, JSON.stringify({ workerEffort: "low" }));
+  const liveRecord = { hermesEffort: "high", pid: 1234, repo, runId: "r1", executor: "x", brief: join(repo, "docs/review/briefs/c.md"), startedAt: new Date(startSec * 1000).toISOString() };
   const [activity] = buildActivity(reg, [project], {
     forceHome, hermesHome: hermes, redact: (s) => s,
     liveWorkers: () => [liveRecord],
@@ -206,6 +208,21 @@ test("buildActivity assembles parallel, finished, failed and interrupted agents 
   const byName = Object.fromEntries(activity.workers.map((w) => [w.name.split("· ")[1], w]));
   assert.deepEqual(Object.keys(byName).sort(), ["a", "b", "c", "d"]);
 
+  assert.equal(byName.a.effort, "low");
+  assert.equal(byName.a.effortSource, "configured");
+  assert.equal(byName.c.configuredEffort, "low");
+  assert.equal(byName.c.effort, "high");
+  assert.equal(byName.c.effortSource, "hermes-argument");
+  mkdirSync(join(forceHome, "runs/r1/plan-tools/runtime"), { recursive: true });
+  writeFileSync(join(forceHome, "runs/r1/plan-tools/runtime/worker.ts"), 'const args = ["--reasoning", "medium"];');
+  writeFileSync(runtimeFile, JSON.stringify({ laneProtocol: "domain-v1" }));
+  const [historical] = buildActivity(reg, [project], {
+    forceHome, hermesHome: hermes, redact: s => s,
+    liveWorkers: () => [], pidAlive: () => false,
+  });
+  assert.equal(historical.workers.find(worker => worker.id.endsWith(":a"))?.effort, "medium");
+  assert.equal(historical.workers.find(worker => worker.id.endsWith(":a"))?.effortSource, "configured");
+  writeFileSync(runtimeFile, JSON.stringify({ workerEffort: "low" }));
   assert.equal(byName.a.sessionId, "local-aaa", "finished worker is linked via its .out session_id");
   assert.equal(byName.a.state, "awaiting_verification", "EXIT=0 alone is not completion");
   assert.equal(byName.a.liveness, "finished");

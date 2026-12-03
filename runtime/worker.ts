@@ -5,6 +5,7 @@ import { dirname, relative, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { readFileInside, resolveInside, writeFileInside } from "../src/core/safefs.ts";
+import { workerReasoning } from "../src/core/workerLanes.ts";
 import { buildRedactor } from "../src/core/redact.ts";
 
 const env = process.env;
@@ -28,7 +29,7 @@ async function main(): Promise<number> {
   const prompt = `Repository: ${repo}\nTask scope: only the files and work in the brief below. Execute tools in this repository.\nHost execution has no hard filesystem or network isolation. Never inspect or print credentials, modify unrelated repositories, run destructive operations outside this repository, commit, push or deploy. Preserve dream_build.md exactly.\n\n${task}`;
   const log = (line: string) => appendFileSync(output, redact(line) + "\n");
   const child = spawn(env.FORCE_DS_BIN!, ["-"], { cwd: repo,
-    env: { ...env, DS_REASONING: "medium", PATH: dirname(env.FORCE_HERMES_BIN!) + ":" + env.FORCE_CLIENT_PATH },
+    env: { ...env, DS_REASONING: workerReasoning(env), PATH: dirname(env.FORCE_HERMES_BIN!) + ":" + env.FORCE_CLIENT_PATH },
     detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
   writeFileInside(recordDir, relative(recordDir, record), JSON.stringify({ ...recordData, childPid: child.pid }), 0o600);
   process.stdout.write("Worker launched: " + briefRel + " (pid " + child.pid + ")\n");

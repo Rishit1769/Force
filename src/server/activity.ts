@@ -3,7 +3,7 @@
  * See src/core/activity.ts for the classification and evidence rules.
  */
 import { execFileSync } from "node:child_process";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 
 import {
   ACTIVITY_LABEL,
@@ -29,6 +29,7 @@ import { readPlan, type ImplementationPlan } from "../core/plan.ts";
 import type { Project, Registry, Run } from "../core/registry.ts";
 import { readTailInside, readFileInside } from "../core/safefs.ts";
 import { readSpec } from "../core/spec.ts";
+import { laneRoot, taskRecords, MODEL, PROVIDER } from "../core/workerLanes.ts";
 import { liveWorkers, type WorkerProcess } from "../core/workers.ts";
 
 export interface AgentView {
@@ -38,8 +39,8 @@ export interface AgentView {
   model: string | null;
   provider: string | null;
   effort: string | null;
-  /** "configured" when the value is what FORCE passes, not a runtime report. */
-  effortSource: "configured" | "reported";
+  effortSource: "configured" | "hermes-argument" | "unknown";
+  configuredEffort?: string | null;
   projectId: string;
   projectName: string;
   parentId: string | null;
@@ -156,6 +157,26 @@ export function buildActivity(reg: Registry, projects: Project[], options: Activ
   }
 }
 
+function runWorkerEffort(home: string, runId: string): string | null {
+  const dir = join("runs", runId);
+  try {
+    const raw = readFileInside(home, join(dir, "runtime.json"), 4096);
+    const config = raw === null ? null : JSON.parse(raw);
+    if (typeof config?.workerEffort === "string") return config.workerEffort;
+    if (config?.laneProtocol !== "domain-v1") return null;
+
+    // Older runs copied their worker and its settings into the run directory.
+    const worker = readFileInside(home, join(dir, "plan-tools/runtime/worker.ts"), 32 * 1024);
+    const literal = worker?.match(/"--reasoning", "([a-z]+)"/);
+    if (literal) return literal[1];
+    if (worker?.includes('"--reasoning", REASONING')) {
+      const lanes = readFileInside(home, join(dir, "plan-tools/src/core/workerLanes.ts"), 32 * 1024);
+      return lanes?.match(/^export const REASONING = "([a-z]+)";$/m)?.[1] ?? null;
+    }
+  } catch { /* Launch metadata is unavailable. */ }
+  return null;
+}
+
 function buildProject(
   reg: Registry,
   project: Project,
@@ -231,6 +252,9 @@ function buildProject(
 
   // ---- workers: live records for this run + briefs launched in this run's events
   const live = findLive(options.forceHome, project.id, project.path).filter((worker) => worker.runId === run.id);
+  const configuredEffort = runWorkerEffort(options.forceHome, run.id);
+  const attempts = /^[a-f0-9]{12}$/.test(project.id)
+    ? taskRecords(laneRoot(options.forceHome, project.id)).filter(attempt => attempt.run === run.id) : [];
   const launched = trace.actions.filter((action) => action.launchedBrief !== undefined);
   const briefNames: string[] = [];
   for (const action of launched) if (!briefNames.includes(action.launchedBrief as string)) briefNames.push(action.launchedBrief as string);
@@ -249,6 +273,9 @@ function buildProject(
     try { briefText = readFileInside(project.path, "docs/review/briefs/" + briefName, 64 * 1024); } catch { /* Unreadable or unsafe path. */ }
     const out = outs.find((o) => o.name.replace(/\.(out|log|txt)$/, "") === stem) ?? null;
     const record = live.find((worker) => basename(worker.brief) === briefName) ?? null;
+    const attempt = attempts.find(row => row.brief !== undefined && basename(row.brief) === briefName &&
+      (record === null || row.started === record.startedAt));
+    const hermesEffort = record?.hermesEffort ?? attempt?.hermesEffort ?? null;
     let session = out?.sessionId != null && !claimed.has(out.sessionId) ? sessions.find((s) => s.id === out.sessionId) ?? null : null;
     if (session === null && briefText !== null) {
       session = sessions.find((s) => !claimed.has(s.id) && promptContainsBrief(s.firstPrompt, briefText)) ?? null;
@@ -295,10 +322,11 @@ function buildProject(
       id: `worker:${run.id}:${stem}`,
       role: "worker",
       name: `DeepSeek worker · ${stem}`,
-      model: session?.model ?? "deepseek-v4.1-flash",
-      provider: session?.provider ?? "opencode-go",
-      effort: "medium",
-      effortSource: "configured",
+      model: session?.model ?? MODEL,
+      provider: session?.provider ?? PROVIDER,
+      effort: hermesEffort ?? configuredEffort,
+      effortSource: hermesEffort !== null ? "hermes-argument" : configuredEffort !== null ? "configured" : "unknown",
+      configuredEffort,
       projectId: project.id,
       projectName: project.name,
       parentId: orchestratorId,

@@ -23,6 +23,7 @@ import { acquireLock, pidAlive, releaseLock } from "../core/lock.ts";
 import { PLAN_FILE, planDirectory, readPlan } from "../core/plan.ts";
 import { committedHead, verifyHost, verifyCommits } from "../core/verification.ts";
 import { forceHome, projectId } from "../core/paths.ts";
+import { workerReasoning } from "../core/workerLanes.ts";
 import { stopRunWorkers } from "../core/workers.ts";
 import { renderPrompt } from "../core/prompts.ts";
 import { reconcile, renderRecovery, type RecoveryReport } from "../core/reconcile.ts";
@@ -419,6 +420,7 @@ async function launchOnce(
     writeFileSync(join(planTools, "package.json"), '{"type":"module"}', { mode: 0o600 });
 
 
+    const configuredWorkerEffort = workerReasoning(io.env);
     const workerRunner = installWorkerLauncher(installDir, join(planTools, "worker"), {
       HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir,
       FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
@@ -426,17 +428,18 @@ async function launchOnce(
       FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker.ts"),
       FORCE_HERMES_BIN: binaries.get("hermes")!,
       FORCE_CLIENT_PATH: io.env.PATH ?? "",
+      DS_REASONING: configuredWorkerEffort,
     });
     writeFileInside(runDir, "runtime.json", JSON.stringify({ projectId: id, runId,
       execution: "local host", hermesHome: projectHome, worker: binaries.get("hermes"), laneProtocol: "domain-v1",
-      isolation: false }, null, 2), 0o600);
+      isolation: false, workerEffort: configuredWorkerEffort }, null, 2), 0o600);
     if (startup.signal.aborted) return 130;
     if (readSpec(repo)?.hash !== spec.hash) {
       setStateVia(reg, id, "awaiting_approval", "Approved specification changed before launch");
       warn("dream_build.md changed before launch. Re-approve with force init.");
       return 3;
     }
-    say("Workers: project domain lanes → Hermes → DeepSeek V4.1 Flash (medium), local host execution.");
+    say(`Workers: project domain lanes → Hermes → DeepSeek V4.1 Flash (${configuredWorkerEffort}), local host execution.`);
 
     // ---- 13. prompt ------------------------------------------------------
     const promptKind: PromptKind =
@@ -450,6 +453,7 @@ async function launchOnce(
       planPath: join(planDir, PLAN_FILE),
       planGuide: join(planTools, "docs", "implementation-plan.md"),
       workerRunner,
+      workerEffort: configuredWorkerEffort,
       workerProof: "Local host execution; no hard filesystem or network isolation.",
       planValidation: storedPlan.state === "invalid" ? `invalid (${storedPlan.reason})` : storedPlan.state,
       recovery: report === null ? undefined : renderRecovery(report),
@@ -528,7 +532,7 @@ async function launchOnce(
       GIT_CONFIG_GLOBAL: gitConfigFile,
       GIT_CONFIG_NOSYSTEM: "1",
       HERMES_HOME: projectHome,
-      DS_REASONING: "medium",
+      DS_REASONING: configuredWorkerEffort,
       FORCE_RUN_ID: runId,
       FORCE_PROJECT_ID: id,
       FORCE_SPEC_HASH: spec.hash,

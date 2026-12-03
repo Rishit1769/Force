@@ -3,7 +3,7 @@
 FORCE is a global CLI plus a local, read-only dashboard. It sits on top of the validated
 `dream_build.md → orchestrator → domain lane → DeepSeek worker` workflow (`~/ds-lab/WORKFLOW.md`).
 Claude Code (Opus 5.5, low effort) or Codex (GPT-6.2 Sol, low effort) runs headless as the orchestrator.
-Implementation is delegated to DeepSeek V4.1 Flash (medium reasoning, via Hermes and OpenCode Go) workers through the main Hermes installation (`~/.hermes`, unchanged).
+Implementation is delegated to DeepSeek V4.1 Flash (low reasoning, via Hermes and OpenCode Go) workers through the main Hermes installation (`~/.hermes`, unchanged).
 
 ## Install
 Requirements: macOS, Node ≥ 22.18 (host: 24.x), pnpm, git, plus `claude`, `codex`, and `hermes` on PATH. Docker is not used.
@@ -34,7 +34,7 @@ force dashboard
 
 ## Worker execution
 
-The orchestrator delegates through the absolute per-run worker launcher given in its prompt. It calls the installed Hermes CLI (Hermes → OpenCode Go → `deepseek-v4.1-flash`, medium reasoning) with the repository path and the brief's task scope, writes the worker output to the brief's `.out` file and ends it with an `EXIT=` line. Terminal output shows the current phase and task, orchestrator messages, worker launch and completion, test results, commits, retries and blockers. On launch, FORCE backs up and upgrades its original generated project runner; a custom project runner stays in place.
+The orchestrator delegates through the absolute per-run worker launcher given in its prompt. It calls the installed Hermes CLI (Hermes → OpenCode Go → `deepseek-v4.1-flash`, low reasoning) with the repository path and the brief's task scope, writes the worker output to the brief's `.out` file and ends it with an `EXIT=` line. Terminal output shows the current phase and task, orchestrator messages, worker launch and completion, test results, commits, retries and blockers. Set `DS_REASONING` when launching FORCE to request a different effort for that run. On launch, FORCE backs up and upgrades its original generated project runner; a custom project runner stays in place.
 
 ### Persistent worker domains
 

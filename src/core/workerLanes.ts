@@ -9,6 +9,10 @@ export const MAX_IDLE_MS = 6 * 60 * 60 * 1000;
 export const MAX_CONTEXT = 120_000;
 export const MAX_PRIMER = 6000;
 export const MODEL = "deepseek-v4.1-flash";
+export const REASONING = "low";
+export function workerReasoning(env: NodeJS.ProcessEnv): string {
+  return env.DS_REASONING || REASONING;
+}
 export const PROVIDER = "opencode-go";
 export const TOOLSETS = "terminal,file,code_execution,web,browser,todo";
 
@@ -132,6 +136,8 @@ export interface WorkerTaskRecord {
   domain: string;
   lane: string;
   model: string;
+  brief?: string;
+  hermesEffort?: string;
   started: string;
   durationMs: number | null;
   session: string | null;

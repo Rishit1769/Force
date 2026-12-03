@@ -23,5 +23,5 @@ if (process.env.FAKE_LANE_PAUSE) {
   appendFileSync(process.env.FAKE_LANE_PAUSE, "ready\n");
   await new Promise(resolve => setTimeout(resolve, 600));
 }
-process.stdout.write(JSON.stringify({ resumed, prompt }) + "\nsession_id: " + session + "\n");
+process.stdout.write(JSON.stringify({ resumed, prompt, effort: args[args.indexOf("--reasoning") + 1] }) + "\nsession_id: " + session + "\n");
 process.exitCode = process.env.FAKE_LANE_FAIL ? 12 : 0;

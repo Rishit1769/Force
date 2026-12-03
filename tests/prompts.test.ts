@@ -12,6 +12,7 @@ const args: PromptArgs = {
   planGuide: "/tmp/force/docs/implementation-plan.md",
   planValidation: "missing",
   workerRunner: "/tmp/force/run-worker.sh",
+  workerEffort: "low",
   workerProof: "Local host execution; no hard filesystem or network isolation.",
 };
 

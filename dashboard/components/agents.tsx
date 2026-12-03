@@ -182,7 +182,7 @@ export function AgentCard({ agent, now, defaultOpen = false }: { agent: AgentVie
           <div className="min-w-0">
             <h3 className="truncate text-[13px] font-semibold text-fg" title={agent.name}>{agent.name}</h3>
             <p className="truncate text-2xs text-muted">
-              <Mono>{agent.model ?? "model unknown"}</Mono> · {agent.provider ?? "—"} · {agent.effort ?? "—"} effort
+              <Mono>{agent.model ?? "model unknown"}</Mono> · {agent.provider ?? "—"} · {agent.effort ?? "Effort unknown"}{agent.effort && (agent.effortSource === "hermes-argument" ? " sent to Hermes" : " configured")}
             </p>
           </div>
         </div>
@@ -308,7 +308,10 @@ export function AgentDetails({ agent, now }: { agent: AgentView; now: number }):
       <div className="grid grid-cols-1 gap-2 text-2xs text-muted sm:grid-cols-2">
         {agent.sessionId !== null ? <span>Session <Mono>{agent.sessionId}</Mono></span> : null}
         {agent.brief !== null ? <span className="truncate" title={`${agent.brief}${agent.output ? ` → ${agent.output}` : ""}`}>Brief <Mono>{agent.brief.split("/").pop()}</Mono>{agent.output !== null ? <> → <Mono>{agent.output.split("/").pop()}</Mono></> : null}</span> : null}
-        <span>Effort {agent.effort ?? "—"} ({agent.effortSource === "configured" ? "configured; not reported by the runtime" : "reported"})</span>
+        {agent.role === "worker" ? <>
+          <span>Configured effort {agent.configuredEffort ?? "Unknown"}</span>
+          <span>Effort passed to Hermes {agent.effortSource === "hermes-argument" ? agent.effort : "Unknown"}</span>
+        </> : <span>Configured effort {agent.effort ?? "Unknown"}</span>}
         {agent.startedAt !== null ? <span>Started {new Date(agent.startedAt).toLocaleString()}</span> : null}
       </div>
     </div>

@@ -383,7 +383,8 @@ export interface AgentView {
   model: string | null;
   provider: string | null;
   effort: string | null;
-  effortSource: "configured" | "reported";
+  effortSource: "configured" | "hermes-argument" | "unknown";
+  configuredEffort?: string | null;
   projectId: string;
   projectName: string;
   parentId: string | null;
