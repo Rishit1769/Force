@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, rmdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readFileInside, writeFileInside } from "./safefs.ts";
 
@@ -85,18 +85,7 @@ export function writeRecord(root: string, name: string, value: unknown): void {
   writeFileInside(root, name, JSON.stringify(value) + "\n", 0o600);
 }
 
-/** An abandoned lock remains busy. A justified separate slot can run without
- * taking over an old process or guessing whether its Hermes child survived. */
-export function acquireLane(root: string, lane: string): () => void {
-  const name = join(root, "locks", lane);
-  mkdirSync(join(root, "locks"), { recursive: true, mode: 0o700 });
-  try { mkdirSync(name, { mode: 0o700 }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Lane " + lane + " is busy. Wait, or use a justified stable parallel slot.");
-    throw error;
-  }
-  return () => rmdirSync(name);
-}
+export { acquireLane } from "./workerLock.ts";
 
 export interface Primer { specHash: string; revision: number; text: string; verifiedTask: string | null }
 export function primerPath(specHash: string, domain: string): string {

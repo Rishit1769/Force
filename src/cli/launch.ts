@@ -410,7 +410,7 @@ async function launchOnce(
     // Give this run a read-only copy of its plan tools outside that checkout.
     const planTools = join(runDir, "plan-tools");
     for (const rel of [
-      "runtime/check-plan.ts", "runtime/domain-worker.ts", "src/core/workerLanes.ts", "src/core/workerUsage.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
+      "runtime/check-plan.ts", "runtime/domain-worker.ts", "src/core/workerLanes.ts", "src/core/workerLock.ts", "src/core/workerUsage.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
       "src/core/safefs.ts", "src/core/spec.ts", "docs/implementation-plan.md",
     ]) {
       const target = join(planTools, rel === "runtime/domain-worker.ts" ? "runtime/worker.ts" : rel);
@@ -422,7 +422,7 @@ async function launchOnce(
 
     const configuredWorkerEffort = workerReasoning(io.env);
     const workerRunner = installWorkerLauncher(installDir, join(planTools, "worker"), {
-      HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir,
+      HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir, FORCE_LAUNCH_PID: String(process.pid),
       FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
       FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
       FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker.ts"),

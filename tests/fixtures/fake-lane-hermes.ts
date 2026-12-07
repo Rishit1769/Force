@@ -21,7 +21,7 @@ appendFileSync(join(home, "logs", "agent.log"), "INFO [" + session + "] API call
   " provider=opencode-go in=44 out=10 cache=5/44 (11%) write=4\n");
 if (process.env.FAKE_LANE_PAUSE) {
   appendFileSync(process.env.FAKE_LANE_PAUSE, "ready\n");
-  await new Promise(resolve => setTimeout(resolve, 600));
+  await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_LANE_PAUSE_MS ?? 600)));
 }
 process.stdout.write(JSON.stringify({ resumed, prompt, effort: args[args.indexOf("--reasoning") + 1] }) + "\nsession_id: " + session + "\n");
 process.exitCode = process.env.FAKE_LANE_FAIL ? 12 : 0;

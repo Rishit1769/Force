@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -7,6 +8,8 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { acquireLane, assignment, laneRoot, primerPath, readRecord, rotation, savePrimer, taskRecords, type LaneState, type Primer } from "../src/core/workerLanes.ts";
+import { recoverWorkerLocks } from "../src/core/workerLock.ts";
+import { hashText } from "../src/core/workerLanes.ts";
 import { blankUsage, parseFirstRequest, usageDelta } from "../src/core/workerUsage.ts";
 import { readSpec } from "../src/core/spec.ts";
 import { projectId } from "../src/core/paths.ts";
@@ -74,8 +77,9 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   const env = { ...process.env, HERMES_HOME: hermes, FORCE_REPO: repo, FORCE_HOME_DIR: home,
     FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: validator, FORCE_SPEC_HASH: spec.hash,
     FORCE_PROJECT_ID: project, FORCE_HERMES_BIN: hermesShim, FORCE_RUN_ID: "r-fixture", FORCE_CLIENT_PATH: process.env.PATH };
-  const runArgs = async (args: string[], extras: NodeJS.ProcessEnv = {}) => {
+  const runArgs = async (args: string[], extras: NodeJS.ProcessEnv = {}, onSpawn?: (pid: number) => void) => {
     const child = spawn(process.execPath, ["--no-warnings", worker, ...args], { cwd: repo, env: { ...env, ...extras }, stdio: ["ignore", "pipe", "pipe"] });
+    if (onSpawn) onSpawn(child.pid!);
     let detail = "";
     child.stderr.on("data", chunk => { detail += chunk; });
     child.stdout.resume();
@@ -142,6 +146,37 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   assert.equal(manual?.hermesEffort, "high");
   assert.match(readFileSync(join(repo, "8.out"), "utf8"), /"effort":"high"/);
   assert.equal(savePrimer(root, "b".repeat(64), domain, "New approval", null).revision, 1);
+  for (const signal of ["SIGTERM", "SIGKILL", "parent exit"] as const) {
+    const ready = join(temp, "signal-" + signal);
+    const parent = signal === "parent exit" ? spawn("/bin/sleep", ["30"]) : null;
+    const parentExit = parent ? once(parent, "exit") : null;
+    let workerPid = 0;
+    const attempt = runArgs([join(repo, "8.md"), join(repo, "8.out")],
+      { FAKE_LANE_PAUSE: ready, FAKE_LANE_PAUSE_MS: "2000", FORCE_LAUNCH_PID: parent?.pid?.toString() },
+      pid => { workerPid = pid; });
+    for (let i = 0; i < 200 && !existsSync(ready); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(existsSync(ready));
+    if (parent) {
+      parent.kill("SIGKILL");
+      await parentExit;
+    } else {
+      process.kill(workerPid, signal as NodeJS.Signals);
+    }
+    if (signal === "SIGKILL") {
+      const collision = await run(8);
+      assert.match(collision.detail, /busy/, "the detached child still owns the task");
+    }
+    const ended = await attempt;
+    assert.equal(ended.code, signal === "SIGKILL" ? null : 130, ended.detail);
+    const name = "task--" + hashText("T8").slice(0, 24);
+    for (let i = 0; i < 200 &&
+      recoverWorkerLocks(root, [name], false, false, "")[0].state === "active or ownership unproven"; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const retry = await run(8);
+    assert.equal(retry.code, 0, retry.detail);
+    assert.match(taskRecords(root).find(row => row.task === "T8")!.rotation!, /interrupted/);
+  }
   const release = acquireLane(root, domain);
   assert.throws(() => acquireLane(root, domain), /busy/);
   release();

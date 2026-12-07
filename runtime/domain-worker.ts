@@ -1,10 +1,11 @@
 import { spawn, execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
-import { appendFileSync, mkdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, constants, linkSync, mkdirSync, openSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, relative, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { readFileInside, resolveInside, writeFileInside } from "../src/core/safefs.ts";
+import { processIdentity, type Lease } from "../src/core/workerLock.ts";
 import { readPlan } from "../src/core/plan.ts";
 import { readSpec } from "../src/core/spec.ts";
 import {
@@ -66,13 +67,13 @@ async function main(): Promise<number> {
   if (!task?.trim()) throw Error("Worker brief is missing or empty.");
   execFileSync(env.FORCE_NODE!, [env.FORCE_PLAN_VALIDATOR!], { stdio: "inherit" });
   const chosen = assignment(task);
-  const plan = planForRun();
-  const phase = plan.phases.find(item => item.tasks.some(t => t.id.toUpperCase() === chosen.task));
-  const planned = phase?.tasks.find(t => t.id.toUpperCase() === chosen.task);
-  if (!planned || planned.state === "verified") throw new Error("Worker brief must name a current, unverified plan task.");
-  const taskRelease = acquireLane(root, "task--" + hashText(chosen.task).slice(0, 24));
+  const taskRelease = acquireLane(root, "task--" + hashText(chosen.task).slice(0, 24), chosen.task);
   try {
-    const release = acquireLane(root, chosen.lane);
+    const plan = planForRun();
+    const phase = plan.phases.find(item => item.tasks.some(t => t.id.toUpperCase() === chosen.task));
+    const planned = phase?.tasks.find(t => t.id.toUpperCase() === chosen.task);
+    if (!planned || planned.state === "verified") throw new Error("Worker brief must name a current, unverified plan task.");
+    const release = acquireLane(root, chosen.lane, chosen.task);
     try {
       const mappingPath = join("assignments", specHash, chosen.task + ".json");
       const mapping = readRecord<{ domain: string }>(root, mappingPath);
@@ -90,7 +91,7 @@ async function main(): Promise<number> {
           "Use the approved task's acceptance checks and verify current state before implementation.",
         ].join("\n")), null);
       } finally { primerRelease(); }
-      return await runWorker(root, chosen, primer, brief, briefRel, output, outputRel, task);
+      return await runWorker(root, chosen, primer, brief, briefRel, output, outputRel, task, [taskRelease, release]);
     } finally { release(); }
   } finally { taskRelease(); }
 }
@@ -107,7 +108,7 @@ function checkoutIdentity(): string {
 }
 
 async function runWorker(root: string, chosen: ReturnType<typeof assignment>, primer: Primer, brief: string,
-  briefRel: string, output: string, outputRel: string, task: string): Promise<number> {
+  briefRel: string, output: string, outputRel: string, task: string, leases: Lease[]): Promise<number> {
   const exe = env.FORCE_HERMES_BIN!;
   const context = [hermesHome,
     fileIdentity(exe), fileIdentity(join(hermesHome, "config.yaml")),
@@ -140,18 +141,34 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
   const delta = task.trimStart().replace(/^(?:FORCE-(?:Task|Domain|Lane-Slot|Parallel-Reason):[^\r\n]*[\r\n]+)+/, "").trim();
   const prompt = (resume ? "## Next task · same domain and scope rules" : stable + "\n\n## Task") + "\n" + delta;
   execFileSync("git", ["-C", repo, "status", "--porcelain=v1", "--untracked-files=no"], { stdio: "ignore", timeout: 5000 });
+  const parentPid = Number(env.FORCE_LAUNCH_PID);
+  const parentIdentity = Number.isSafeInteger(parentPid) && parentPid > 1 ? processIdentity(parentPid) : null;
+  if (env.FORCE_LAUNCH_PID && !parentIdentity) throw new Error("FORCE launcher has exited.");
+  try {
+    linkSync(resolveInside(repo, outputRel), output + ".previous-" + id);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   writeFileInside(repo, outputRel, "", 0o600);
   const recordDir = join(env.FORCE_HOME_DIR!, "worker-state", env.FORCE_PROJECT_ID!);
   mkdirSync(recordDir, { recursive: true, mode: 0o700 });
   const record = join(recordDir, randomUUID() + ".json");
   const recordData = { pid: process.pid, repo, runId: env.FORCE_RUN_ID,
     executor: process.argv[1], brief, startedAt: new Date().toISOString() };
-  const log = (line: string) => appendFileSync(output, redact(line) + "\n");
+  const log = (line: string) => {
+    const fd = openSync(resolveInside(repo, outputRel), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    try { appendFileSync(fd, redact(line) + "\n"); } finally { closeSync(fd); }
+  };
   log("FORCE lane " + chosen.lane + (resume ? " resuming " + resume : " fresh session (" + reason + ")"));
   let session: string | null = null;
   const capture = (line: string) => {
     const match = /^session_id:\s*([\w-]{1,160})\s*$/.exec(line);
-    if (match) session = match[1];
+    if (match) {
+      session = match[1];
+      for (const lease of leases) {
+        try { lease.update({ session }); } catch { /* task history records the session on exit */ }
+      }
+    }
     log(line);
   };
   const args = ["chat", "--query-file", "-", "-Q", "--provider", PROVIDER, "-m", MODEL,
@@ -164,15 +181,11 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
     verificationAtExit: "no exit recorded", contextAfter: null, first: null, usage: null,
     prompt: { ...promptEvidence, systemHash: null, systemBytes: null, toolsHash: null, toolsBytes: null } } as const;
   recordTask(root, pending);
-  const child = spawn(exe, args, { cwd: repo,
+  // Gate provider work until both locks identify the detached process group.
+  const child = spawn("/bin/bash", ["-c", 'IFS= read -r gate && [ "$gate" = FORCE_START ] && exec "$@"', "force-worker", exe, ...args], { cwd: repo,
     env: { ...env, PATH: dirname(exe) + ":" + env.FORCE_CLIENT_PATH },
     detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
   const invocation = child.pid === undefined ? {} : { hermesEffort };
-  if (child.pid !== undefined) {
-    recordTask(root, { ...pending, ...invocation });
-    writeFileInside(recordDir, relative(recordDir, record), JSON.stringify({ ...recordData, ...invocation, childPid: child.pid }), 0o600);
-  }
-  process.stdout.write("Worker launched: " + briefRel + " (pid " + child.pid + ")\n");
   let stopping = false;
   const stop = () => {
     if (stopping || child.exitCode !== null || child.signalCode !== null) return;
@@ -185,6 +198,10 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
     }, 5000); timer.unref();
   };
   process.once("SIGINT", stop); process.once("SIGTERM", stop);
+  const parentWatch = parentIdentity && setInterval(() => {
+    try { if (processIdentity(parentPid) !== parentIdentity) stop(); }
+    catch { /* a failed probe does not prove termination */ }
+  }, 1000);
   const timer = setTimeout(() => { log("Recoverable worker timeout after 20 minutes; review partial output before retry."); stop(); }, 20 * 60 * 1000);
   for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream, crlfDelay: Infinity }).on("line", capture);
   child.stdin.on("error", () => {});
@@ -192,8 +209,16 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
     child.once("error", error => { log(error.message); });
     child.once("close", code => resolve(stopping ? 130 : code ?? 1));
   });
-  child.stdin.end(prompt);
   try {
+    if (child.pid !== undefined) {
+      for (const lease of leases) lease.update({ group: child.pid, session: resume });
+    }
+    if (child.pid !== undefined) {
+      recordTask(root, { ...pending, ...invocation });
+      writeFileInside(recordDir, relative(recordDir, record), JSON.stringify({ ...recordData, ...invocation, childPid: child.pid }), 0o600);
+    }
+    process.stdout.write("Worker launched: " + briefRel + " (pid " + child.pid + ")\n");
+    child.stdin.end("FORCE_START\n" + prompt);
     const status = await finished;
     log("EXIT=" + status);
     const confirmed = session !== null && (!resume || session === resume);
@@ -213,6 +238,9 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
     process.stdout.write("Worker completed: " + briefRel + " exit=" + status + "; output: " + outputRel + "\n");
     return status;
   } finally {
+    child.stdin.destroy();
+    await finished;
+    if (parentWatch) clearInterval(parentWatch);
     clearTimeout(timer); process.off("SIGINT", stop); process.off("SIGTERM", stop);
     try { unlinkSync(record); } catch { /* stale records are ignored by recovery */ }
   }

@@ -42,11 +42,19 @@ Begin each brief with `FORCE-Task: <plan task ID>` and `FORCE-Domain: <stable sl
 Sequential tasks reuse a compatible Hermes session in that domain. Independent
 tasks can run on other domains or a justified stable slot using
 `FORCE-Lane-Slot: 2` and `FORCE-Parallel-Reason: <reason>`. Each lane and each
-task is locked during execution. If a process is forcibly killed and a lock
-remains, FORCE refuses to reclaim it automatically. An independent task can
-use a justified parallel slot. Retrying the same abandoned task requires
-checking that the old launcher and its Hermes child are gone before clearing
-its stale locks.
+task is locked during execution. FORCE reclaims a lock when its recorded
+worker identity and child process group have exited, or the host has
+rebooted. A delayed heartbeat alone never frees a lock. Interrupted worker
+sessions rotate on retry, and existing output is archived beside the output
+file before a retry writes a new log.
+
+Use `force recover-worker --dry-run TASK_ID...` from the registered repository
+to inspect named task and lane locks. Use `--apply` after stopping the FORCE
+run to archive recoverable locks. Legacy empty lock directories have no owner
+metadata. Use `--legacy-quiesced` only after stopping old launchers and their
+workers. FORCE checks for live workers before moving those directories into
+`recovered-locks`. Recovery records the current plan state for review.
+Review partial changes and evidence before retrying the unfinished task.
 
 FORCE seeds primers from the approved plan and stores them under
 `~/.force/domain-workers/<project-id>/primers/<spec-hash>/`. After reviewing,

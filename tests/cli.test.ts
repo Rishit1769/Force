@@ -18,6 +18,7 @@ Commands:
   claude      Run Claude Code headless as orchestrator (DeepSeek workers via ds on this host)
   codex       Run Codex headless as orchestrator (DeepSeek workers via ds on this host)
   status      Show project state
+  recover-worker  Inspect or recover named worker locks (dry-run by default)
   dashboard   Open the local dashboard (http://127.0.0.1:4777)
 
 force version   Print the version
@@ -38,6 +39,7 @@ const COMMANDS = [
   "claude",
   "codex",
   "status",
+  "recover-worker",
   "dashboard",
 ] as const;
 
@@ -66,7 +68,7 @@ for (const flag of ["version", "--version", "-v"]) {
   });
 }
 
-test("help lists exactly the 7 commands", () => {
+test("help lists exactly the 8 commands", () => {
   const r = run(["help"]);
   const listed = r.stdout
     .split("\n")

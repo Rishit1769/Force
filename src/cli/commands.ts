@@ -1,6 +1,7 @@
 import { cmdInit } from "./init.ts";
 import { cmdAgentsMd, cmdClaudeMd } from "./manageddocs.ts";
 import { cmdStatus } from "./status.ts";
+import { cmdRecoverWorker } from "./recoverWorker.ts";
 import { cmdDashboard } from "./dashboard.ts";
 import { cmdLaunch, defaultLaunchIo } from "./launch.ts";
 import type { Orchestrator } from "../core/registry.ts";
@@ -18,5 +19,6 @@ export const COMMANDS: Record<string, CommandFn> = {
   claude: launcher("claude"),
   codex: launcher("codex"),
   status: cmdStatus,
+  "recover-worker": cmdRecoverWorker,
   dashboard: cmdDashboard,
 };
