@@ -20,6 +20,10 @@ interface Attempt {
 interface Payload {
   totals: Summary; fresh: number; resumed: number; unknown: number; reuseRate: number | null; verified: number;
   freshPerVerified: { value: number | null; measured: number }; allowancePerVerified: { value: number | null; measured: number };
+  laneLocks?: { project: string; projectName: string; name: string; source: string | null; ownership: string | null;
+    owner: { pid: number; group: number | null; task: string | null; run: string | null } | null;
+    reason: string | null; eligibility: string | null }[];
+  blockedTasks?: { project: string; projectName: string; task: string; lane: string | null; reason: string; status: string }[];
   byMode: Group[]; byDomain: Group[]; rotations: { name: string; count: number }[]; recent: Attempt[];
 }
 
@@ -35,6 +39,21 @@ export function WorkerEfficiency({ project, range = "7d" }: { project?: string |
   const metric = useMetric<Payload>("worker-tasks", { project, range });
   const data = metric.data;
   return <Panel title="Worker lane efficiency" description="Task-boundary measurements from the domain launcher. Historical session totals are reported separately.">
+    {!!data?.blockedTasks?.length && <ul aria-label="Worker task blockers" className="mb-3 space-y-2 text-sm">
+      {data.blockedTasks.map(row => <li key={row.project + "/" + row.task}>
+        <strong>{row.status} · {row.projectName} / {row.task}</strong>
+        <div className="text-muted">{row.lane && row.lane + " · "}{row.reason}</div>
+      </li>)}
+    </ul>}
+    {!!data?.laneLocks?.length && <ul aria-label="Worker lock ownership" className="mb-3 space-y-2 text-sm">
+      {data.laneLocks.map(row => <li key={row.project + "/" + row.name + "/" + row.source}>
+        <strong>{row.projectName} / {row.name} · {row.source} lock</strong>
+        <div className="text-muted">Owner {row.ownership}
+          {row.owner && ` · PID ${row.owner.pid}${row.owner.group ? ` · group ${row.owner.group}` : ""}${row.owner.task ? ` · ${row.owner.task}` : ""}${row.owner.run ? ` · ${row.owner.run}` : ""}`}
+          {row.reason && " · " + row.reason}{row.eligibility && " · Recovery " + row.eligibility}
+        </div>
+      </li>)}
+    </ul>}
     {metric.loading ? <p className="text-sm text-muted">Reading task measurements…</p> :
       metric.unavailable ? <p className="text-sm text-muted">{metric.unavailable}</p> :
       !data?.totals.attempts ? <p className="text-sm text-muted">No domain worker tasks recorded in this window. Measurements begin with a new FORCE run using domain lanes.</p> :

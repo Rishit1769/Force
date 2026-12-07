@@ -7,7 +7,8 @@ import { forceHome } from "../core/paths.ts";
 import { readPlan } from "../core/plan.ts";
 import { openRegistry, openRegistryReadOnly } from "../core/registry.ts";
 import { readSpec } from "../core/spec.ts";
-import { hashText, laneRoot, taskRecords } from "../core/workerLanes.ts";
+import { hashText, laneRoot, taskRecords, workerBlock } from "../core/workerLanes.ts";
+import { prepareWorkerProtocol } from "../core/workerProtocol.ts";
 import { recoverWorkerLocks } from "../core/workerLock.ts";
 
 function requireQuietLegacyWorkers(home: string, project: string): void {
@@ -42,25 +43,29 @@ function requireQuietLegacyWorkers(home: string, project: string): void {
 export async function cmdRecoverWorker(args: string[]): Promise<number> {
   const apply = args.includes("--apply");
   const legacy = args.includes("--legacy-quiesced");
-  const ids = args.filter(arg => arg !== "--apply" && arg !== "--dry-run" && arg !== "--legacy-quiesced");
+  const laneIndex = args.indexOf("--lane");
+  const lane = laneIndex === -1 ? undefined : args[laneIndex + 1];
+  const ids = args.filter((arg, index) => !["--apply", "--dry-run", "--legacy-quiesced"].includes(arg) &&
+    (laneIndex === -1 || (index !== laneIndex && index !== laneIndex + 1)));
   try {
     if (!ids.length || ids.some(id => !/^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(id)) ||
+      (laneIndex !== -1 && (ids.length !== 1 || !lane || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:--[2-8])?$/.test(lane))) ||
       (apply && args.includes("--dry-run"))) {
-      throw new Error("Usage: force recover-worker [--dry-run | --apply] [--legacy-quiesced] TASK_ID...");
+      throw new Error("Usage: force recover-worker [--dry-run | --apply] [--legacy-quiesced] [--lane LANE] TASK_ID...");
     }
     const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
     const home = forceHome();
-    const registry = apply ? openRegistry() : openRegistryReadOnly();
+    const registry = apply && legacy ? openRegistry() : openRegistryReadOnly();
     try {
       const project = registry.getProjectByPath(repo);
       if (!project) throw new Error("Repository is not registered with FORCE.");
       const token = randomUUID();
-      if (apply && !acquireLock(registry, project.id, token, "worker-recovery").ok) {
-        throw new Error("Stop the active FORCE run before applying maintainer recovery.");
+      if (apply && legacy && !acquireLock(registry, project.id, token, "worker-recovery").ok) {
+        throw new Error("Wait for the active FORCE run to finish before applying legacy recovery.");
       }
       try {
         if (legacy) {
-          if (!apply && lockHolder(registry, project.id)?.alive) throw new Error("Stop the active FORCE run before inspecting legacy locks.");
+          if (!apply && lockHolder(registry, project.id)?.alive) throw new Error("Wait for the active FORCE run to finish before verifying legacy quiescence.");
           requireQuietLegacyWorkers(home, project.id);
         }
         const spec = readSpec(repo);
@@ -74,17 +79,22 @@ export async function cmdRecoverWorker(args: string[]): Promise<number> {
           const task = phase?.tasks.find(item => item.id.toUpperCase() === id);
           if (!task || !phase || task.state === "verified") throw new Error("Expected an unfinished plan task: " + id);
           const last = records.find(record => record.task === id);
-          return { id, phase: phase.id, planState: task.state, lane: last?.lane ?? null };
+          const block = workerBlock(root, spec.hash, id);
+          return { id, phase: phase.id, planState: task.state,
+            lane: lane ?? block?.lane ?? last?.lane ?? null, blockedLock: block?.lockName };
         });
+        if (apply && legacy) prepareWorkerProtocol(home, project.id, root, () => requireQuietLegacyWorkers(home, project.id));
         const results = tasks.map(task => {
           const names = ["task--" + hashText(task.id).slice(0, 24)];
           if (task.lane) names.push(task.lane);
-          return { ...task, locks: recoverWorkerLocks(root, names, apply, legacy, JSON.stringify(task)) };
+          if (task.blockedLock) names.push(task.blockedLock);
+          return { ...task, laneResolution: task.lane ? "resolved" : "unknown; supply --lane from the worker brief",
+            locks: recoverWorkerLocks(root, [...new Set(names)], apply, legacy, JSON.stringify(task)) };
         });
         process.stdout.write(JSON.stringify(results, null, 2) + "\n");
-        return results.some(result => result.locks.some(lock => !["recovered", "recoverable", "recoverable legacy lock", "unlocked"].includes(lock.state))) ? 1 : 0;
+        return results.some(result => !result.lane || result.locks.some(lock => !["recovered", "recoverable", "recoverable legacy lock", "unlocked"].includes(lock.state))) ? 1 : 0;
       } finally {
-        if (apply) releaseLock(registry, project.id, token);
+        if (apply && legacy) releaseLock(registry, project.id, token);
       }
     } finally { registry.close(); }
   } catch (error) {

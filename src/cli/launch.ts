@@ -23,7 +23,9 @@ import { acquireLock, pidAlive, releaseLock } from "../core/lock.ts";
 import { PLAN_FILE, planDirectory, readPlan } from "../core/plan.ts";
 import { committedHead, verifyHost, verifyCommits } from "../core/verification.ts";
 import { forceHome, projectId } from "../core/paths.ts";
-import { workerReasoning } from "../core/workerLanes.ts";
+import { recoverWorkerLocks, WORKER_LOCK_BLOCKED_EXIT } from "../core/workerLock.ts";
+import { prepareWorkerProtocol, WORKER_PROTOCOL, WORKER_PROTOCOL_EXIT } from "../core/workerProtocol.ts";
+import { laneRoot, workerBlock, workerReasoning } from "../core/workerLanes.ts";
 import { stopRunWorkers } from "../core/workers.ts";
 import { renderPrompt } from "../core/prompts.ts";
 import { reconcile, renderRecovery, type RecoveryReport } from "../core/reconcile.ts";
@@ -317,6 +319,13 @@ async function launchOnce(
     }
 
     const home = forceHome();
+    try { prepareWorkerProtocol(home, id, laneRoot(home, id)); }
+    catch (error) {
+      const reason = message(error);
+      setStateVia(reg, id, "blocked", reason);
+      warn(reason);
+      return WORKER_PROTOCOL_EXIT;
+    }
     const storedPlan = readPlan(home, id, spec);
     if (project.state === "completed") {
       const receipt = reg.getCompletion(id, spec.hash);
@@ -410,7 +419,7 @@ async function launchOnce(
     // Give this run a read-only copy of its plan tools outside that checkout.
     const planTools = join(runDir, "plan-tools");
     for (const rel of [
-      "runtime/check-plan.ts", "runtime/domain-worker.ts", "src/core/workerLanes.ts", "src/core/workerLock.ts", "src/core/workerUsage.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
+      "runtime/check-plan.ts", "runtime/domain-worker.ts", "src/core/workerLanes.ts", "src/core/workerLock.ts", "src/core/workerProtocol.ts", "src/core/workerUsage.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
       "src/core/safefs.ts", "src/core/spec.ts", "docs/implementation-plan.md",
     ]) {
       const target = join(planTools, rel === "runtime/domain-worker.ts" ? "runtime/worker.ts" : rel);
@@ -428,10 +437,10 @@ async function launchOnce(
       FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker.ts"),
       FORCE_HERMES_BIN: binaries.get("hermes")!,
       FORCE_CLIENT_PATH: io.env.PATH ?? "",
-      DS_REASONING: configuredWorkerEffort,
+      DS_REASONING: configuredWorkerEffort, FORCE_WORKER_PROTOCOL: WORKER_PROTOCOL,
     });
     writeFileInside(runDir, "runtime.json", JSON.stringify({ projectId: id, runId,
-      execution: "local host", hermesHome: projectHome, worker: binaries.get("hermes"), laneProtocol: "domain-v1",
+      execution: "local host", hermesHome: projectHome, worker: binaries.get("hermes"), laneProtocol: WORKER_PROTOCOL,
       isolation: false, workerEffort: configuredWorkerEffort }, null, 2), 0o600);
     if (startup.signal.aborted) return 130;
     if (readSpec(repo)?.hash !== spec.hash) {
@@ -803,6 +812,12 @@ async function launchOnce(
     const signalled = interrupted || exit.signal !== null;
     const candidate = readPlan(home, id, spec);
 
+    const workerRoot = laneRoot(home, id);
+    const contention = candidate.state === "valid" && candidate.plan.phases.flatMap(phase => phase.tasks)
+      .filter(task => task.state !== "verified").map(task => workerBlock(workerRoot, spec.hash, task.id))
+      .find(block => block?.run === runId &&
+        recoverWorkerLocks(workerRoot, [block.lockName], false, false, "").some(lock => lock.state !== "unlocked"));
+
     let final: ProjectState;
     let retryVerification = false;
     if (!specMatches()) {
@@ -811,6 +826,9 @@ async function launchOnce(
     } else if (guardianFailed) {
       final = "blocked";
       setStateVia(reg, id, final, "Approved specification could not be verified");
+    } else if (contention && !signalled) {
+      final = "blocked";
+      setStateVia(reg, id, final, "Worker lock contention for " + contention.task + " on " + contention.lane);
     } else if (blockedMatch !== null) {
       final = "blocked";
       setStateVia(reg, id, final, redact(blockedMatch[1].trim()) || "blocked by the orchestrator");
@@ -909,6 +927,7 @@ async function launchOnce(
     if (final === "interrupted" && !signalled) say("Work remains; continuing from the persistent plan.");
     say(`Final state: ${final}${reason ? " — " + redact(reason) : ""}`);
     const recoverable = /timeout|timed out|temporar|rate.limit|retry|connection|HTTP 5|failed test|tests failed|git.*(?:denied|lock)|index.lock/i.test(reason ?? "");
+    if (final === "blocked" && contention) return WORKER_LOCK_BLOCKED_EXIT;
     return final === "completed" ? 0 : final === "failed" && sessionUnavailable ? "restart_session" : retryVerification ? "repair_verification" :
       !signalled && !guardianFailed && (blockedMatch === null || recoverable) && (final === "interrupted" || final === "failed" || (final === "blocked" && (denialTool !== null || recoverable))) ? "continue_work" : 1;
   } finally {

@@ -15,6 +15,9 @@ import { tmpdir, homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cmdLaunch, type LaunchDeps, type LaunchIo } from "../src/cli/launch.ts";
+import { laneRoot, recordWorkerBlock } from "../src/core/workerLanes.ts";
+import { prepareWorkerProtocol } from "../src/core/workerProtocol.ts";
+import { WORKER_LOCK_BLOCKED_EXIT } from "../src/core/workerLock.ts";
 import { lockHolder } from "../src/core/lock.ts";
 import { projectId } from "../src/core/paths.ts";
 import type { RecoveryReport } from "../src/core/reconcile.ts";
@@ -163,6 +166,7 @@ async function launch(
     deps?: Partial<LaunchDeps>;
     env?: NodeJS.ProcessEnv;
     skipSpawn?: boolean;
+    beforeSpawn?: (env: NodeJS.ProcessEnv) => void;
   } = {},
 ): Promise<LaunchResult> {
   const out: string[] = [];
@@ -174,6 +178,7 @@ async function launch(
   const spawn = (command: string, argv: string[], spawnOptions: SpawnOptions): ChildProcess => {
     spawned.push({ command, args: argv, options: spawnOptions });
     if (options.skipSpawn === true) throw new Error("spawn must not be called");
+    options.beforeSpawn?.(spawnOptions.env as NodeJS.ProcessEnv);
     return realSpawn(process.execPath, ["--no-warnings", script], {
       cwd: spawnOptions.cwd,
       env: { ...(spawnOptions.env as NodeJS.ProcessEnv), ...options.env, FAKE_IS_RESUME: argv.includes("resume") ? "1" : "0" },
@@ -690,4 +695,29 @@ test("legacy completion without a receipt is re-evaluated", async () => {
   } finally {
     ctx.restore();
   }
+});
+
+
+test("a worker lane blocker ends the run without a correction retry", async () => {
+  const ctx = setup();
+  try {
+    const spec = readSpec(ctx.repo)!;
+    const plan = fixturePlan(spec);
+    const task = plan.phases[0].tasks[0].id.toUpperCase();
+    const dir = planDirectory(ctx.id, spec.hash, ctx.home);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, PLAN_FILE), JSON.stringify(plan));
+    const root = laneRoot(ctx.home, ctx.id);
+    const lane = "sqlite-persistence";
+    prepareWorkerProtocol(ctx.home, ctx.id, root);
+    mkdirSync(join(root, "legacy-locks", lane), { recursive: true });
+    const result = await launch(ctx, "claude", [], { beforeSpawn(env) {
+      recordWorkerBlock(root, spec.hash, { task, lane, lockName: lane, run: env.FORCE_RUN_ID!,
+        at: new Date().toISOString(), reason: "legacy directory present" });
+    } });
+    assert.equal(result.code, WORKER_LOCK_BLOCKED_EXIT, result.stdout + result.stderr);
+    assert.equal(result.spawned.length, 1);
+    assert.equal(stateOf(ctx), "blocked");
+    assert.match(result.stdout, /Worker lock contention/);
+  } finally { ctx.restore(); }
 });

@@ -1,4 +1,5 @@
-import { laneRoot, taskRecords, type Usage, type WorkerTaskRecord } from "../core/workerLanes.ts";
+import { laneRoot, taskRecords, workerBlock, type Usage, type WorkerTaskRecord } from "../core/workerLanes.ts";
+import { projectWorkerLocks, type LockInspection } from "../core/workerLock.ts";
 import { readPlan } from "../core/plan.ts";
 import { readSpec } from "../core/spec.ts";
 import type { Project } from "../core/registry.ts";
@@ -10,15 +11,35 @@ export function cacheShare(rows: (Usage | null)[]): number | null {
 }
 
 export function workerMetrics(home: string, projects: Project[], from: number) {
+  const laneLocks: (LockInspection & { project: string; projectName: string })[] = [];
+  type BlockedTask = { task: string; lane: string | null; lockName: string | null; reason: string };
+  const blockedTasks: (BlockedTask & { project: string; projectName: string; status: string })[] = [];
   const records = projects.flatMap(project => {
-    const tasks = taskRecords(laneRoot(home, project.id)).filter(row => row.project === project.id && Date.parse(row.started) >= from);
-    if (!tasks.length) return [];
+    const root = laneRoot(home, project.id);
+    const tasks = taskRecords(root).filter(row => row.project === project.id);
+    const locks = projectWorkerLocks(root);
     const spec = (() => { try { return readSpec(project.path); } catch { return null; } })();
     const stored = spec ? readPlan(home, project.id, spec) : null;
-    const verified = new Set(stored?.state === "valid"
-      ? stored.plan.phases.flatMap(phase => phase.tasks.filter(task => task.state === "verified" && task.commits.length > 0))
-        .map(task => task.id.toUpperCase()) : []);
-    return tasks.map(row => ({
+    const planned = stored?.state === "valid" ? stored.plan.phases.flatMap(phase => phase.tasks) : [];
+    const verified = new Set(planned.filter(task => task.state === "verified" && task.commits.length > 0)
+      .map(task => task.id.toUpperCase()));
+    const blocked = spec ? planned.filter(task => task.state !== "verified").flatMap<BlockedTask>(task => {
+      const block = workerBlock(root, spec.hash, task.id);
+      if (block && !tasks.some(row => row.specHash === spec.hash && row.task === block.task && row.started > block.at)) {
+        return [{ task: task.id, lane: block.lane, lockName: block.lockName, reason: block.reason }];
+      }
+      // Older launchers wrote no contention record. Retain plan evidence.
+      const reason = task.state === "blocked" ? task.evidence.find(item => /(?:legacy .*lane lock|worker lock contention)/i.test(item)) : undefined;
+      if (!reason) return [];
+      const lane = /\blegacy ([a-z][a-z0-9-]*) lane lock\b/i.exec(reason)?.[1]?.toLowerCase() ?? null;
+      return [{ task: task.id, lane, lockName: lane, reason: "Worker lock contention recorded in plan" }];
+    }) : [];
+    for (const lock of locks) laneLocks.push({ ...lock, project: project.id, projectName: project.name });
+    for (const task of blocked) {
+      blockedTasks.push({ ...task, project: project.id, projectName: project.name,
+        status: task.lockName && !locks.some(lock => lock.name === task.lockName) ? "Lock cleared" : "Blocked" });
+    }
+    return tasks.filter(row => Date.parse(row.started) >= from).map(row => ({
       ...row, projectName: project.name,
       verification: spec?.hash === row.specHash && verified.has(row.task) ?
         "verified in plan" : row.verificationAtExit,
@@ -65,6 +86,7 @@ export function workerMetrics(home: string, projects: Project[], from: number) {
     if (row.rotation) rotations.set(row.rotation, (rotations.get(row.rotation) ?? 0) + 1);
   }
   return {
+    laneLocks, blockedTasks,
     totals: summarise(records),
     fresh: classified.length - resumed, resumed, unknown: records.length - classified.length,
     reuseRate: classified.length === 0 ? null : resumed / classified.length,

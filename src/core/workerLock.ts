@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { legacyLockDirectory } from "./workerProtocol.ts";
 
 interface Owner {
   token: string;
@@ -29,12 +30,16 @@ export function processIdentity(pid: number): string | null {
     if (process.platform === "linux") {
       const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      return fields[0] === "Z" ? null : fields[19];
+      if (fields[0] === "Z") return null;
+      if (!/^\d+$/.test(fields[19] ?? "")) throw new Error("Unusable process identity");
+      return fields[19];
     }
     const output = execFileSync("/bin/ps", ["-p", String(pid), "-o", "state=,lstart="], {
       encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-    return output.startsWith("Z") ? null : output.replace(/^\S+\s+/, "");
+    const match = /^(\S+)\s+(.+)$/.exec(output);
+    if (!match) throw new Error("Unusable process identity");
+    return match[1].startsWith("Z") ? null : match[2];
   } catch (error) {
     // Distinguish a vanished process from a failed identity probe.
     if (!exists(pid)) return null;
@@ -56,22 +61,27 @@ function groupAlive(group: number): boolean {
   const rows = execFileSync("/bin/ps", ["-axo", "pgid=,state="], {
     encoding: "utf8", timeout: 2000, maxBuffer: 8 * 1024 * 1024,
   });
-  return rows.split("\n").some(line => {
+  const states = rows.split("\n").flatMap(line => {
     const [id, state] = line.trim().split(/\s+/);
-    return Number(id) === group && !state?.startsWith("Z");
+    return Number(id) === group && state ? [state] : [];
   });
+  return states.length ? states.some(state => !state.startsWith("Z")) : exists(-group);
 }
 
-function stale(raw: string): boolean {
+function assess(raw: string) {
+  let metadata: LockInspection["owner"] = null;
   try {
     const owner = JSON.parse(raw) as Owner;
     if (typeof owner.token !== "string" || typeof owner.boot !== "string" ||
-      !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || typeof owner.identity !== "string" ||
-      !(owner.group === null || (Number.isSafeInteger(owner.group) && owner.group > 1))) return false;
-    if (owner.boot !== bootIdentity()) return true;
-    if (owner.group !== null && groupAlive(owner.group)) return false;
-    return processIdentity(owner.pid) !== owner.identity;
-  } catch { return false; }
+      !Number.isSafeInteger(owner.pid) || owner.pid <= 1 || typeof owner.identity !== "string" || !owner.identity || !owner.boot ||
+      !(owner.group === null || (Number.isSafeInteger(owner.group) && owner.group > 1))) return { ownership: "unknown" as const, owner: null };
+    metadata = { pid: owner.pid, group: owner.group,
+      task: typeof owner.task === "string" ? owner.task : null,
+      run: typeof owner.run === "string" ? owner.run : null };
+    const live = owner.boot === bootIdentity() &&
+      ((owner.group !== null && groupAlive(owner.group)) || processIdentity(owner.pid) === owner.identity);
+    return { ownership: live ? "live" as const : "terminated" as const, owner: metadata };
+  } catch { return { ownership: "unknown" as const, owner: metadata }; }
 }
 
 function database(root: string): DatabaseSync {
@@ -95,10 +105,26 @@ function transaction<T>(root: string, fn: (db: DatabaseSync) => T): T {
 
 function legacyPath(root: string, name: string): string | null {
   if (!/^[a-z0-9-]+$/.test(name)) throw new Error("Invalid worker lock name.");
-  const path = join(root, "locks", name);
+  const path = join(legacyLockDirectory(root), name);
   try { lstatSync(path); return path; }
   catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    throw error;
+  }
+}
+
+function emptyLegacyDirectory(path: string): boolean | null {
+  try { return lstatSync(path).isDirectory() && readdirSync(path).length === 0; }
+  catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export function legacyLockNames(root: string): string[] {
+  try { return readdirSync(legacyLockDirectory(root)).filter(name => /^[a-z0-9-]+$/.test(name)); }
+  catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
     throw error;
   }
 }
@@ -122,8 +148,11 @@ export function acquireLane(root: string, name: string, task: string | null = nu
     run: process.env.FORCE_RUN_ID ?? null, task, acquiredAt: now, heartbeat: now, group: null, session: null };
   transaction(root, db => {
     const existing = read(db, name);
-    if (legacyPath(root, name) || (existing !== undefined && !stale(existing))) {
-      throw new Error("Lane " + name + " is busy. Use force recover-worker to inspect its lock.");
+    const legacy = legacyPath(root, name);
+    const current = existing === undefined ? undefined : assess(existing);
+    if (legacy || (current && current.ownership !== "terminated")) {
+      throw new WorkerLockBlocked(name, legacy ? "legacy directory present" :
+        current?.ownership === "live" ? "live worker or child process group" : "ownership unproven");
     }
     if (existing !== undefined) archive(db, name, existing, null);
     db.prepare("INSERT INTO leases VALUES (?, ?)").run(name, JSON.stringify(owner));
@@ -153,28 +182,73 @@ export function acquireLane(root: string, name: string, task: string | null = nu
   }, { update });
 }
 
-export function recoverWorkerLocks(root: string, names: string[], apply: boolean, legacy: boolean, context: string) {
-  const inspect = (db: DatabaseSync | null) => names.map(name => {
-    const path = legacyPath(root, name);
-    const raw = db ? read(db, name) : undefined;
-    if (path) {
-      if (!legacy || raw !== undefined || !lstatSync(path).isDirectory() || readdirSync(path).length) {
-        return { name, state: "legacy lock requires maintainer review" };
+export class WorkerLockBlocked extends Error {
+  readonly lockName: string;
+  readonly reason: string;
+
+  constructor(lockName: string, reason: string) {
+    super("Lane " + lockName + " is busy (" + reason + "). Use force recover-worker to inspect its lock.");
+    this.lockName = lockName;
+    this.reason = reason;
+  }
+}
+
+export const WORKER_LOCK_BLOCKED_EXIT = 75;
+
+export interface LockInspection {
+  name: string;
+  path?: string;
+  archivePath?: string;
+  state: string;
+  source: string | null;
+  ownership: string | null;
+  owner: { pid: number; group: number | null; task: string | null; run: string | null } | null;
+  reason: string | null;
+  eligibility: string | null;
+}
+
+function inspectLocks(root: string, names: string[], apply: boolean, legacyQuiesced: boolean, context: string, includeCurrent: boolean) {
+  const inspect = (db: DatabaseSync | null) => {
+    const currentNames = includeCurrent && db ? db.prepare("SELECT name FROM leases").all() as { name: string }[] : [];
+    return [...new Set([...names, ...currentNames.map(row => row.name)])].flatMap<LockInspection>(name => {
+      const path = legacyPath(root, name);
+      const emptyDirectory = path ? emptyLegacyDirectory(path) : null;
+      const raw = db ? read(db, name) : undefined;
+      if (emptyDirectory === null && raw === undefined) return [{ name, state: "unlocked", source: null,
+        ownership: null, owner: null, reason: null, eligibility: null }];
+      const current = raw === undefined ? null : assess(raw);
+      const results: LockInspection[] = [];
+      if (path && emptyDirectory !== null) {
+        // A live or unproven current lease also prevents archiving a legacy entry.
+        const eligible = emptyDirectory && (!current || current.ownership === "terminated");
+        const recoverable = eligible && legacyQuiesced;
+        let archivePath: string | undefined;
+        if (apply && recoverable) {
+          // The atomic rename is itself the archival record. It needs no SQLite
+          // write to survive interruption between rename and transaction commit.
+          const dir = join(root, "recovered-locks");
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          archivePath = join(dir, name + "." + Date.now() + "." + randomUUID());
+          renameSync(path, archivePath);
+        }
+        results.push({ name, path, archivePath, source: "legacy", ownership: "unknown", owner: null,
+          reason: !emptyDirectory ? "legacy entry is not an empty directory" :
+            !eligible ? "current lease is live or ownership is unproven" : "legacy directory has no owner metadata",
+          eligibility: eligible ? "requires verified quiescence" : "ineligible",
+          state: recoverable ? apply ? "recovered" : "recoverable legacy lock" : "legacy lock requires maintainer review" });
       }
-      if (apply) {
-        // Preserve the exact directory and its timestamps. Old launchers must be quiesced.
-        const dir = join(root, "recovered-locks");
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        renameSync(path, join(dir, name + "." + randomUUID()));
-        archive(db!, name, "legacy directory", context);
+      if (current && raw !== undefined) {
+        const recoverable = current.ownership === "terminated";
+        if (recoverable && apply) archive(db!, name, raw, context);
+        results.push({ name, source: "current", ...current,
+          reason: recoverable ? "recorded owner and child group are gone" :
+            current.ownership === "live" ? "live worker or child process group" : "ownership unproven",
+          eligibility: recoverable ? "eligible during active runs" : "ineligible",
+          state: recoverable ? apply ? "recovered" : "recoverable" : "active or ownership unproven" });
       }
-      return { name, state: apply ? "recovered" : "recoverable legacy lock" };
-    }
-    if (raw === undefined) return { name, state: "unlocked" };
-    if (!stale(raw)) return { name, state: "active or ownership unproven" };
-    if (apply) archive(db!, name, raw, context);
-    return { name, state: apply ? "recovered" : "recoverable" };
-  });
+      return results;
+    });
+  };
   if (apply) return transaction(root, inspect);
   let db: DatabaseSync | null = null;
   try {
@@ -184,6 +258,18 @@ export function recoverWorkerLocks(root: string, names: string[], apply: boolean
       throw error;
     }
     db = new DatabaseSync(join(root, "worker-locks.sqlite"), { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
+    // The database file can be visible before its first transaction initializes it.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'leases'").get()) return inspect(null);
     return inspect(db);
   } finally { db?.close(); }
+}
+
+
+export function recoverWorkerLocks(root: string, names: string[], apply: boolean, legacyQuiesced: boolean, context: string) {
+  return inspectLocks(root, names, apply, legacyQuiesced, context, false);
+}
+
+export function projectWorkerLocks(root: string) {
+  return inspectLocks(root, legacyLockNames(root), false, false, "", true).filter(lock => lock.state !== "unlocked");
 }

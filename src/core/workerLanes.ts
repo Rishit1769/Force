@@ -87,6 +87,23 @@ export function writeRecord(root: string, name: string, value: unknown): void {
 
 export { acquireLane } from "./workerLock.ts";
 
+export interface WorkerBlock {
+  task: string;
+  lane: string;
+  lockName: string;
+  reason: string;
+  run: string;
+  at: string;
+}
+
+export function workerBlock(root: string, specHash: string, task: string): WorkerBlock | null {
+  return readRecord<WorkerBlock>(root, join("blocked", specHash, task.toUpperCase() + ".json"));
+}
+
+export function recordWorkerBlock(root: string, specHash: string, block: WorkerBlock): void {
+  writeRecord(root, join("blocked", specHash, block.task + ".json"), block);
+}
+
 export interface Primer { specHash: string; revision: number; text: string; verifiedTask: string | null }
 export function primerPath(specHash: string, domain: string): string {
   if (!/^[a-f0-9]{64}$/.test(specHash) || !validDomain(domain)) throw new Error("Invalid primer scope.");

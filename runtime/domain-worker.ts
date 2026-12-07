@@ -5,12 +5,13 @@ import { dirname, relative, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { readFileInside, resolveInside, writeFileInside } from "../src/core/safefs.ts";
-import { processIdentity, type Lease } from "../src/core/workerLock.ts";
+import { requireWorkerProtocol, WorkerProtocolError, WORKER_PROTOCOL_EXIT } from "../src/core/workerProtocol.ts";
+import { processIdentity, WorkerLockBlocked, WORKER_LOCK_BLOCKED_EXIT, type Lease } from "../src/core/workerLock.ts";
 import { readPlan } from "../src/core/plan.ts";
 import { readSpec } from "../src/core/spec.ts";
 import {
   acquireLane, assignment, hashText, laneRoot, MODEL, primerPath, PROVIDER, REASONING, readRecord,
-  recordTask, rotation, savePrimer, TOOLSETS, validDomain, workerReasoning, writeRecord, type LaneState, type Primer,
+  recordTask, recordWorkerBlock, rotation, savePrimer, TOOLSETS, validDomain, workerReasoning, writeRecord, type LaneState, type Primer,
 } from "../src/core/workerLanes.ts";
 import { firstRequest, logPosition, sessionUsage, usageDelta } from "../src/core/workerUsage.ts";
 import { buildRedactor } from "../src/core/redact.ts";
@@ -58,6 +59,7 @@ function promotePrimer(root: string, domain: string, taskId: string, file: strin
 async function main(): Promise<number> {
   const [brief, output] = process.argv.slice(2);
   const root = laneRoot(home, project);
+  requireWorkerProtocol(root, env.FORCE_WORKER_PROTOCOL);
   if (brief === "--primer") return promotePrimer(root, output, process.argv[4], process.argv[5]);
   if (!repo || !brief?.startsWith("/") || !output?.startsWith("/") || brief === output) throw Error("Usage: run-worker.sh <absolute project brief> <absolute project output>");
   const briefRel = relative(repo, brief);
@@ -67,13 +69,23 @@ async function main(): Promise<number> {
   if (!task?.trim()) throw Error("Worker brief is missing or empty.");
   execFileSync(env.FORCE_NODE!, [env.FORCE_PLAN_VALIDATOR!], { stdio: "inherit" });
   const chosen = assignment(task);
-  const taskRelease = acquireLane(root, "task--" + hashText(chosen.task).slice(0, 24), chosen.task);
+  const plan = planForRun();
+  const phase = plan.phases.find(item => item.tasks.some(t => t.id.toUpperCase() === chosen.task));
+  const planned = phase?.tasks.find(t => t.id.toUpperCase() === chosen.task);
+  if (!planned || planned.state === "verified") throw new Error("Worker brief must name a current, unverified plan task.");
+  const lock = (name: string) => {
+    try { return acquireLane(root, name, chosen.task); }
+    catch (error) {
+      if (error instanceof WorkerLockBlocked) {
+        recordWorkerBlock(root, specHash, { task: chosen.task, lane: chosen.lane, lockName: name,
+          reason: error.reason, run: env.FORCE_RUN_ID!, at: new Date().toISOString() });
+      }
+      throw error;
+    }
+  };
+  const taskRelease = lock("task--" + hashText(chosen.task).slice(0, 24));
   try {
-    const plan = planForRun();
-    const phase = plan.phases.find(item => item.tasks.some(t => t.id.toUpperCase() === chosen.task));
-    const planned = phase?.tasks.find(t => t.id.toUpperCase() === chosen.task);
-    if (!planned || planned.state === "verified") throw new Error("Worker brief must name a current, unverified plan task.");
-    const release = acquireLane(root, chosen.lane, chosen.task);
+    const release = lock(chosen.lane);
     try {
       const mappingPath = join("assignments", specHash, chosen.task + ".json");
       const mapping = readRecord<{ domain: string }>(root, mappingPath);
@@ -82,7 +94,7 @@ async function main(): Promise<number> {
       const seed = plan.requirements.filter(requirement => planned.requirementIds.some(id => id.toUpperCase() === requirement.id.toUpperCase()))
         .slice(0, 10).map(requirement => "dream_build.md:" + requirement.source.startLine + "–" + requirement.source.endLine + " · " + requirement.description.slice(0, 180));
       const path = primerPath(specHash, chosen.domain);
-      const primerRelease = acquireLane(root, "primer--" + chosen.domain);
+      const primerRelease = lock("primer--" + chosen.domain);
       let primer: Primer;
       try {
         primer = readRecord<Primer>(root, path) ?? savePrimer(root, specHash, chosen.domain, redact([
@@ -246,4 +258,9 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
   }
 }
 try { process.exitCode = await main(); }
-catch (error) { process.stderr.write(redact(error instanceof Error ? error.message : String(error)) + "\n"); process.exitCode = 3; }
+catch (error) {
+  const details = redact(error instanceof Error ? error.message : String(error));
+  const blocked = error instanceof WorkerLockBlocked;
+  process.stderr.write((blocked ? "BLOCKED: worker lock contention. " : "") + details + "\n");
+  process.exitCode = blocked ? WORKER_LOCK_BLOCKED_EXIT : error instanceof WorkerProtocolError ? WORKER_PROTOCOL_EXIT : 3;
+}

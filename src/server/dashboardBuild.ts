@@ -75,6 +75,8 @@ export const DASHBOARD_REVISION = createHash("sha256")
   .update(readFileSync(join(here, "metrics.ts")))
   .update(readFileSync(join(here, "workerMetrics.ts")))
   .update(readFileSync(join(here, "..", "core", "activity.ts")))
+  .update(readFileSync(join(here, "..", "core", "workerLock.ts")))
+  .update(readFileSync(join(here, "..", "core", "workerProtocol.ts")))
   .update(readFileSync(join(here, "dashboardBuild.ts")))
   .update(readFileSync(join(here, "..", "cli", "dashboard.ts")))
   .digest("hex");

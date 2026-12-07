@@ -7,11 +7,15 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { acquireLane, assignment, laneRoot, primerPath, readRecord, rotation, savePrimer, taskRecords, type LaneState, type Primer } from "../src/core/workerLanes.ts";
-import { recoverWorkerLocks } from "../src/core/workerLock.ts";
+import { acquireLane, assignment, laneRoot, primerPath, readRecord, rotation, savePrimer, taskRecords, workerBlock, type LaneState, type Primer } from "../src/core/workerLanes.ts";
+import { recoverWorkerLocks, WORKER_LOCK_BLOCKED_EXIT } from "../src/core/workerLock.ts";
 import { hashText } from "../src/core/workerLanes.ts";
 import { blankUsage, parseFirstRequest, usageDelta } from "../src/core/workerUsage.ts";
 import { readSpec } from "../src/core/spec.ts";
+import { prepareWorkerProtocol, WORKER_PROTOCOL, WORKER_PROTOCOL_EXIT } from "../src/core/workerProtocol.ts";
+import { workerMetrics } from "../src/server/workerMetrics.ts";
+import { acquireLock, releaseLock } from "../src/core/lock.ts";
+import { openRegistry } from "../src/core/registry.ts";
 import { projectId } from "../src/core/paths.ts";
 import { planDirectory, PLAN_FILE } from "../src/core/plan.ts";
 import { fixturePlan } from "./fixtures/plan.ts";
@@ -76,7 +80,7 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   writeFileSync(join(hermes, "logs", "agent.log"), "");
   const env = { ...process.env, HERMES_HOME: hermes, FORCE_REPO: repo, FORCE_HOME_DIR: home,
     FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: validator, FORCE_SPEC_HASH: spec.hash,
-    FORCE_PROJECT_ID: project, FORCE_HERMES_BIN: hermesShim, FORCE_RUN_ID: "r-fixture", FORCE_CLIENT_PATH: process.env.PATH };
+    FORCE_PROJECT_ID: project, FORCE_WORKER_PROTOCOL: WORKER_PROTOCOL, FORCE_HERMES_BIN: hermesShim, FORCE_RUN_ID: "r-fixture", FORCE_CLIENT_PATH: process.env.PATH };
   const runArgs = async (args: string[], extras: NodeJS.ProcessEnv = {}, onSpawn?: (pid: number) => void) => {
     const child = spawn(process.execPath, ["--no-warnings", worker, ...args], { cwd: repo, env: { ...env, ...extras }, stdio: ["ignore", "pipe", "pipe"] });
     if (onSpawn) onSpawn(child.pid!);
@@ -92,6 +96,57 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   };
   const root = laneRoot(home, project);
   const domain = "provider-streaming";
+  mkdirSync(join(root, "locks", domain), { recursive: true });
+  assert.equal((await run(1)).code, WORKER_PROTOCOL_EXIT);
+  prepareWorkerProtocol(home, project, root, () => {});
+  writeFileSync(join(repo, "1.out"), "preserved output");
+  assert.equal((await run(1, domain, "", { FORCE_WORKER_PROTOCOL: "old" })).code, WORKER_PROTOCOL_EXIT);
+  const blocked = await run(1);
+  assert.equal(blocked.code, WORKER_LOCK_BLOCKED_EXIT, blocked.detail);
+  assert.equal(workerBlock(root, spec.hash, "T1")?.reason, "legacy directory present");
+  assert.equal(readFileSync(join(repo, "1.out"), "utf8"), "preserved output");
+  assert.deepEqual(taskRecords(root), []);
+  const registry = openRegistry(join(home, "force.db"));
+  try {
+    registry.upsertProject({ id: project, name: "fixture", path: repo, state: "ready",
+      specHash: spec.hash, specStatus: spec.status, scanJson: "{}" });
+    registry.recordApproval(project, spec.hash, "tester");
+    assert.ok(acquireLock(registry, project, "r-fixture", "worker-fixture").ok);
+    const report = workerMetrics(home, [registry.getProject(project)!], 0);
+    assert.equal(report.blockedTasks[0].status, "Blocked");
+    assert.equal(report.blockedTasks[0].task, "T1");
+    assert.equal(report.laneLocks[0].ownership, "unknown");
+    assert.equal(report.laneLocks[0].eligibility, "requires verified quiescence");
+    const cli = fileURLToPath(new URL("../bin/force", import.meta.url));
+    const recover = (...args: string[]) => execFileSync(process.execPath,
+      ["--no-warnings", cli, "recover-worker", ...args, "T1"],
+      { cwd: repo, encoding: "utf8", env: { ...process.env, FORCE_HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+    assert.throws(() => recover("--dry-run"), (error: unknown) => {
+      const failure = error as { status: number; stdout: string };
+      assert.equal(failure.status, 1);
+      assert.equal(JSON.parse(failure.stdout)[0].lane, domain);
+      return true;
+    });
+    assert.throws(() => recover("--apply", "--legacy-quiesced"), /Wait for the active FORCE run/);
+    const release = acquireLane(root, "abandoned", "T1");
+    const locks = new DatabaseSync(join(root, "worker-locks.sqlite"));
+    try {
+      locks.exec("UPDATE leases SET owner = json_set(owner, '$.identity', 'prior process') WHERE name = 'abandoned'");
+      assert.throws(() => recover("--apply", "--lane", "abandoned"), (error: unknown) => {
+        const failure = error as { status: number; stdout: string };
+        assert.equal(failure.status, 1);
+        assert.equal(JSON.parse(failure.stdout)[0].locks.find((lock: { name: string }) => lock.name === "abandoned").state, "recovered");
+        return true;
+      });
+    } finally {
+      locks.close();
+      release();
+    }
+  } finally {
+    releaseLock(registry, project, "r-fixture");
+    registry.close();
+  }
+  recoverWorkerLocks(root, [domain], true, true, "quiesced fixture");
   const first = await run(1);
   assert.equal(first.code, 0, first.detail);
   const firstRecord = taskRecords(root)[0];
@@ -114,7 +169,11 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   const [collision, parallel, independent] = await Promise.all([
     run(3), run(4, domain, "FORCE-Lane-Slot: 2\nFORCE-Parallel-Reason: disjoint files"), run(5, "persistence"),
   ]);
-  assert.match(collision.detail, /is busy/);
+  assert.equal(collision.code, WORKER_LOCK_BLOCKED_EXIT, collision.detail);
+  assert.match(collision.detail, /^BLOCKED: worker lock contention/);
+  assert.equal(workerBlock(root, spec.hash, "T3")?.lockName, domain);
+  assert.ok(!taskRecords(root).some(row => row.task === "T3"), "contention cannot claim the owner’s session");
+  assert.ok(!existsSync(join(repo, "3.out")), "contention cannot create a worker output");
   assert.equal(parallel.code, 0, parallel.detail);
   assert.equal(independent.code, 0, independent.detail);
   const second = await busy;

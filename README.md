@@ -74,13 +74,43 @@ rebooted. A delayed heartbeat alone never frees a lock. Interrupted worker
 sessions rotate on retry, and existing output is archived beside the output
 file before a retry writes a new log.
 
-Use `force recover-worker --dry-run TASK_ID...` from the registered repository
-to inspect named task and lane locks. Use `--apply` after stopping the FORCE
-run to archive recoverable locks. Legacy empty lock directories have no owner
-metadata. Use `--legacy-quiesced` only after stopping old launchers and their
-workers. FORCE checks for live workers before moving those directories into
-`recovered-locks`. Recovery records the current plan state for review.
-Review partial changes and evidence before retrying the unfinished task.
+Run `force recover-worker --dry-run TASK_ID...` from the registered repository
+to inspect both registries. If a launch stopped before writing a task record,
+pass `--lane LANE` for one task using the exact lane (including any slot) from
+its brief. The command reports an unresolved lane explicitly. `--apply` can
+archive a current SQLite lease during an active run when the kernel identity
+and any recorded child group establish that its owner has terminated. A SQLite
+write transaction serializes recovery with current launchers.
+
+Legacy launchers acquire empty directories under
+`FORCE_HOME/domain-workers/<project-id>/locks/` with atomic `mkdir`. These
+directories have no owner metadata and are never reclaimed during active
+runs. To recover one, let the project run and workers finish naturally. Keep
+standalone launchers from starting during the maintenance window, including
+older per-run scripts. Then run:
+
+```sh
+force recover-worker --dry-run --legacy-quiesced --lane LANE TASK_ID
+force recover-worker --apply --legacy-quiesced --lane LANE TASK_ID
+force recover-worker --dry-run --lane LANE TASK_ID
+```
+
+Proceed with apply only when inspection reports a recoverable legacy lock.
+Apply holds the project run lock, checks for legacy workers and Hermes
+sessions, and atomically archives the empty directory in `recovered-locks/`.
+Unexpected directory contents or a live or unproven current lease keep the
+legacy entry blocked. The first maintenance pass also activates the current launcher protocol. It
+preserves historical scripts and saves their original environment files as
+`worker.env.historical`. Invoking a retired snapshot exits 78 before starting a
+worker. The original `locks` path becomes a file, which prevents directory-based
+launchers from acquiring any name. Remaining legacy entries stay under
+`legacy-locks/` and remain visible to recovery. Current launchers require a
+matching installed protocol before they start. Review partial output
+and evidence, then resume with a fresh FORCE invocation.
+
+A contended task returns exit 75 and appears in the dashboard with its lane,
+reason, owner where available, and recovery eligibility. FORCE skips automatic
+correction runs while the contention remains unresolved.
 
 FORCE seeds primers from the approved plan and stores them under
 `~/.force/domain-workers/<project-id>/primers/<spec-hash>/`. After reviewing,
