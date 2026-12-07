@@ -198,7 +198,7 @@ interface Response {
 function get(
   port: number,
   path: string,
-  options: { host?: string; method?: string } = {},
+  options: { host?: string; method?: string; headers?: Record<string, string> } = {},
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
@@ -207,7 +207,7 @@ function get(
         port,
         path,
         method: options.method ?? "GET",
-        headers: { Host: options.host ?? `127.0.0.1:${port}` },
+        headers: { Host: options.host ?? `127.0.0.1:${port}`, ...options.headers },
         agent: false,
       },
       (res) => {
@@ -366,7 +366,39 @@ test("static fallback page is served when the export is missing", async (t) => {
   assert.equal((await get(port, "/api/health")).status, 200);
 });
 
-function openStream(port: number, path: string): Promise<{ req: ReturnType<typeof httpRequest>; text: () => string }> {
+test("trusted dashboard hostnames retain the request guards", async (t) => {
+  const fixture = setup(t);
+  const host = "workstation.example-tailnet.ts.net";
+  const { server, port } = await start(fixture, { trustedHostnames: [host] });
+  t.after(async () => stop(server));
+
+  const origin = `https://${host}`;
+  const headers = { Origin: origin };
+  assert.equal((await get(port, "/", { host, headers })).status, 200);
+  assert.equal((await get(port, "/api/health", { host: `${host.toUpperCase()}:443`, headers })).status, 200);
+  assert.equal((await get(port, "/api/health", { host, method: "POST", headers })).status, 405);
+  assert.equal((await get(port, "/api/health", {
+    headers: { Origin: `http://127.0.0.1:${port}` },
+  })).status, 200);
+
+  const forwarded = {
+    Forwarded: `for=127.0.0.1;host=${host};proto=https`,
+    "X-Forwarded-Host": host,
+    "X-Forwarded-Proto": "https",
+    "X-Forwarded-Port": "443",
+  };
+  for (const badHost of ["other.example-tailnet.ts.net", `${host}.example.org`, `${host}:4777`]) {
+    assert.equal((await get(port, "/api/health", { host: badHost, headers: forwarded })).status, 403);
+  }
+  for (const badOrigin of ["https://other.example-tailnet.ts.net", `http://${host}`, "null"]) {
+    assert.equal((await get(port, "/api/health", {
+      host, headers: { ...forwarded, Origin: badOrigin },
+    })).status, 403);
+  }
+  assert.equal((await get(port, "/api/health", { headers: { ...forwarded, Origin: origin } })).status, 403);
+});
+
+function openStream(port: number, path: string, headers: Record<string, string> = { Host: `127.0.0.1:${port}` }): Promise<{ req: ReturnType<typeof httpRequest>; text: () => string }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
@@ -374,7 +406,7 @@ function openStream(port: number, path: string): Promise<{ req: ReturnType<typeo
         port,
         path,
         method: "GET",
-        headers: { Host: `127.0.0.1:${port}` },
+        headers,
         agent: false,
       },
       (res) => {
@@ -395,7 +427,9 @@ function openStream(port: number, path: string): Promise<{ req: ReturnType<typeo
 
 test("SSE emits a tick and a ping", async (t) => {
   const fixture = setup(t);
+  const host = "workstation.example-tailnet.ts.net";
   const { server, port } = await start(fixture, {
+    trustedHostnames: [host],
     streamIntervalMs: 50,
     heartbeatMs: 100,
   });
@@ -403,7 +437,7 @@ test("SSE emits a tick and a ping", async (t) => {
     await stop(server);
   });
 
-  const { req, text } = await openStream(port, `/api/stream?project=${fixture.id}`);
+  const { req, text } = await openStream(port, `/api/stream?project=${fixture.id}`, { Host: host, Origin: `https://${host}` });
   const deadline = Date.now() + 4000;
   while (Date.now() < deadline && !(text().includes("event: tick") && text().includes(": ping"))) {
     await new Promise((resolve) => setTimeout(resolve, 25));

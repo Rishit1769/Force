@@ -46,6 +46,28 @@ function parsePort(args: string[]): number | null {
   return port;
 }
 
+function readTrustedHostnames(home: string): string[] {
+  const file = join(home, "dashboard-trusted-hosts");
+  let contents: string;
+  try {
+    contents = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+
+  const hostnames = contents.split("\n").map((line) => line.trim().toLowerCase()).filter(Boolean);
+  const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  for (const hostname of hostnames) {
+    const labels = hostname.split(".");
+    if (hostname.length > 253 || labels.length < 2 ||
+        !labels.every((label) => dnsLabel.test(label)) || !/[a-z]/.test(labels.at(-1)!)) {
+      throw new Error("dashboard-trusted-hosts requires one fully qualified DNS hostname per line.");
+    }
+  }
+  return hostnames;
+}
+
 function readPidFile(file: string): PidFile | null {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<PidFile>;
@@ -150,6 +172,14 @@ export async function cmdDashboard(args: string[], io: CliIo = defaultIo()): Pro
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const pidfile = join(home, "dashboard.pid");
 
+  let trustedHostnames: string[];
+  try {
+    trustedHostnames = readTrustedHostnames(home);
+  } catch (error) {
+    warn(io, `Dashboard configuration error: ${(error as Error).message}`);
+    return 1;
+  }
+
   const expectedBuild = loadDashboardBuild(STATIC_DIR).id;
   const current = (body: Health): boolean => body.dashboard?.revision === DASHBOARD_REVISION &&
     body.dashboard?.buildId === expectedBuild;
@@ -212,7 +242,7 @@ export async function cmdDashboard(args: string[], io: CliIo = defaultIo()): Pro
     return 0;
   }
 
-  const server = createServer({ port, forceHome: home, staticDir: STATIC_DIR });
+  const server = createServer({ port, forceHome: home, staticDir: STATIC_DIR, trustedHostnames });
   try {
     await listen(server, port);
   } catch (error) {

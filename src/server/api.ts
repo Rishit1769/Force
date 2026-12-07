@@ -95,6 +95,7 @@ export interface ApiOptions {
   port: number;
   forceHome: string;
   staticDir?: string;
+  trustedHostnames?: readonly string[];
   /** Test overrides; production uses 2000/15000/20. */
   streamIntervalMs?: number;
   heartbeatMs?: number;
@@ -576,6 +577,11 @@ export function createServer(options: ApiOptions): Server {
   const ctx = createContext(options);
   const build = loadDashboardBuild(options.staticDir);
   const port = options.port;
+  const trustedAuthorities = new Set<string>();
+  for (const hostname of options.trustedHostnames ?? []) {
+    trustedAuthorities.add(hostname);
+    trustedAuthorities.add(`${hostname}:443`);
+  }
   const streamIntervalMs = options.streamIntervalMs ?? 2000;
   const heartbeatMs = options.heartbeatMs ?? 15_000;
   const maxStreams = options.maxStreams ?? 20;
@@ -1109,9 +1115,20 @@ export function createServer(options: ApiOptions): Server {
       sendJson(req, res, 403, failure("forbidden"));
       return;
     }
-    const host = req.headers.host ?? "";
+    // Validate the original authority on the loopback connection. Forwarded
+    // metadata cannot select a hostname, scheme, port or client identity.
+    const hosts = req.headersDistinct.host;
+    const host = hosts?.length === 1 ? hosts[0].toLowerCase() : "";
     const expected = boundPort();
-    if (host !== `127.0.0.1:${expected}` && host !== `localhost:${expected}`) {
+    const local = host === `127.0.0.1:${expected}` || host === `localhost:${expected}`;
+    if (!local && !trustedAuthorities.has(host)) {
+      sendJson(req, res, 403, failure("forbidden"));
+      return;
+    }
+
+    const origins = req.headersDistinct.origin;
+    const expectedOrigin = local ? `http://${host}` : `https://${host.replace(/:443$/, "")}`;
+    if (origins && (origins.length !== 1 || origins[0] !== expectedOrigin)) {
       sendJson(req, res, 403, failure("forbidden"));
       return;
     }

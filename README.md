@@ -32,6 +32,32 @@ force claude          # or: force codex   (runs to verified completion or a reco
 force dashboard
 ```
 
+## Dashboard over Tailscale Serve
+
+Keep FORCE on its default listener at `127.0.0.1:4777`. To enable access
+through Tailscale Serve, put the exact HTTPS hostname shown by `tailscale serve
+status` in `~/.force/dashboard-trusted-hosts` (or
+`$FORCE_HOME/dashboard-trusted-hosts`). Use one DNS hostname per line, for
+example `workstation.example-tailnet.ts.net`. Entries are case-insensitive.
+The file accepts bare hostnames and blank lines. Wildcards, URLs and ports
+are invalid. An absent or empty file allows only local dashboard requests.
+The dashboard reads the file at startup. After editing it, stop the running
+dashboard process and start `force dashboard` again.
+
+For a new Serve setup, run `tailscale serve --bg http://127.0.0.1:4777`.
+Use `tailscale serve status` and `tailscale funnel status` to confirm the
+route is marked tailnet-only. Keep Funnel disabled for this route and
+restrict TCP port 443 on the serving device to the intended users and
+devices with tailnet grants or ACLs. See the [Tailscale Serve documentation](https://tailscale.com/docs/features/tailscale-serve).
+
+The allowlist protects against DNS rebinding. Remote authentication and
+authorization are enforced by Tailscale and the tailnet policy. FORCE trusts
+the local machine and ignores forwarded host, protocol, client address and
+identity headers when deciding access. If a request includes an Origin, it
+must match its local HTTP or configured HTTPS origin. Pages, assets, API
+reads and live streams share these checks. The HTTP interface accepts only
+GET and HEAD.
+
 ## Worker execution
 
 The orchestrator delegates through the absolute per-run worker launcher given in its prompt. It calls the installed Hermes CLI (Hermes → OpenCode Go → `deepseek-v4.1-flash`, low reasoning) with the repository path and the brief's task scope, writes the worker output to the brief's `.out` file and ends it with an `EXIT=` line. Terminal output shows the current phase and task, orchestrator messages, worker launch and completion, test results, commits, retries and blockers. Set `DS_REASONING` when launching FORCE to request a different effort for that run. On launch, FORCE backs up and upgrades its original generated project runner; a custom project runner stays in place.
