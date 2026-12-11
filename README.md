@@ -1,35 +1,96 @@
 # FORCE
 
-FORCE is a global CLI plus a local, read-only dashboard. It sits on top of the validated
-`dream_build.md → orchestrator → domain lane → DeepSeek worker` workflow (`~/ds-lab/WORKFLOW.md`).
-Claude Code (Opus 5.5, low effort) or Codex (GPT-6.2 Sol, low effort) runs headless as the orchestrator.
-Implementation is delegated to DeepSeek V4.1 Flash (low reasoning, via Hermes and OpenCode Go) workers through the main Hermes installation (`~/.hermes`, unchanged).
+Orchestration infrastructure for autonomous coding agents. FORCE takes an approved specification, runs Claude Code or Codex headless as the orchestrator, has them delegate implementation to worker agents, and records completion only after its own checks pass against a committed revision. A local read-only dashboard shows what every agent is doing.
+
+> [!WARNING]
+> **FORCE does not sandbox or isolate agents.** Orchestrators run unattended with permission checks bypassed, and they and their workers act as your user, with access to your files, credentials and network. Run it only on a machine and repositories where you accept that. See [SECURITY.md](SECURITY.md).
+
+**Status:** early release (0.1.0), developed and tested on macOS. Not production-hardened.
+
+## What it does
+
+- **Spec approval bound to a hash.** A human approves `dream_build.md` in a terminal; editing it revokes the approval.
+- **Persistent plan.** Requirements, phases, dependencies, tasks and checks survive interruptions and orchestrator switches.
+- **Worker lanes and locks.** Each lane and task is locked while a worker runs; stale locks are recovered using process identity.
+- **Bounded recovery.** Interrupted runs are reconciled; failed verification gets up to two correction runs.
+- **Independent verification.** The plan's checks are rerun in a fresh clone of the verified commit.
+- **Observability.** A loopback dashboard with live agent activity, tasks, logs, Git history and token usage.
+
+See [docs/architecture.md](docs/architecture.md) and [docs/guarantees.md](docs/guarantees.md).
+
+## Supported integrations
+
+| Role | Integration | Configuration |
+|---|---|---|
+| Orchestrator | Claude Code (`claude`) | model `claude-opus-5-5`, low effort (fixed) |
+| Orchestrator | Codex CLI (`codex`) | model `gpt-6.2-sol`, low effort (fixed) |
+| Worker | Hermes Agent (`hermes`) with OpenCode Go | `deepseek-v4.1-flash`, low reasoning by default |
+
+No other worker provider is supported. Each integration needs its own installation, account and billing.
+
+## Requirements
+
+- macOS (Linux is untested)
+- Node.js 22.18 or newer
+- pnpm, Git, and Corepack (for the dashboard's pinned pnpm)
+- `claude` or `codex`, plus `hermes` configured for OpenCode Go, on `PATH`
 
 ## Install
-Requirements: macOS, Node ≥ 22.18 (host: 24.x), pnpm, git, plus `claude`, `codex`, and `hermes` on PATH. Docker is not used.
+
 ```bash
-cd ~/force && pnpm install
+git clone https://github.com/Rishit1769/Force.git
+cd Force
+pnpm install --frozen-lockfile
 (cd dashboard && corepack pnpm@9.15.9 install --frozen-lockfile && corepack pnpm@9.15.9 build)
-ln -sf ~/force/bin/force ~/.local/bin/force
+mkdir -p ~/.local/bin && ln -sf "$PWD/bin/force" ~/.local/bin/force   # ~/.local/bin must be on PATH
+force --version
 ```
-The CLI has zero runtime dependencies (Node runs the TypeScript directly). State lives in `~/.force/` (`FORCE_HOME` overrides it).
 
-## Commands (exactly seven, plus help/version)
-| Command | What it does |
-|---|---|
-| `force init` | Registers the git repo containing the cwd (works from nested dirs). Safely scans it (secrets, ignored and dependency dirs excluded; symlinks never followed). Reads `dream_build.md` in full and records its sha256. Scaffolds `docs/review/{briefs,runs}/run-ds.sh` and `PROGRESS.md` without overwriting anything. Idempotent. **Spec approval happens here**: set `Status: APPROVED` or `**Status:** APPROVED` in the spec, run `force init` in a real terminal, and type `APPROVE`. A missing TTY, or `FORCE_RUN_ID` set (any FORCE-launched orchestrator or worker), refuses approval. Editing the spec invalidates the approval. |
-| `force claude.md` / `force agents.md` | Writes the FORCE-managed section of CLAUDE.md / AGENTS.md, generated from the repo and its spec (project, architecture, security, conventions, testing, delegation, phases, ACs, recovery). Content outside the markers is preserved byte-for-byte, and a backup is written to `~/.force/backups/`. |
-| `force claude` / `force codex` | Preflight (approval and hash, project lock, binaries, quota), reconciliation of any interrupted run, then the headless orchestrator with the injected prompt. A guardian re-checks the approved spec every 10 s. Recoverable errors (incomplete work, failed independent checks, an unavailable session) are retried from the saved plan up to two more times; the state machine records completed/failed/blocked/interrupted. FORCE independently re-runs the plan's checks in a fresh clone of the verified commit. |
-| `force status` | Project state in the repo, or every project elsewhere (`--json`). |
-| `force dashboard` | Serves http://127.0.0.1:4777 (loopback only) and opens your browser. It reuses a current running instance, safely restarts a verified outdated dashboard after an upgrade, and refuses a port held by another process. |
+The CLI has no runtime dependencies; Node runs the TypeScript directly.
 
-## Typical flow
+## Quick start
+
+In a Git repository whose root holds a `dream_build.md` specification:
+
 ```bash
-cd my-repo            # contains dream_build.md
-force init            # set Status: APPROVED, run again in a terminal, type APPROVE
-force claude.md       # or: force agents.md
-force claude          # or: force codex   (runs to verified completion or a recorded blocker)
-force dashboard
+printf '# My project\n\n**Status:** DRAFT\n\nDescribe what to build and how to check it.\n' > dream_build.md
+force init          # registers the repository; nothing runs yet
+# Finish the spec, set "**Status:** APPROVED", commit it, then in a real terminal:
+force init          # type APPROVE
+force claude.md     # or: force agents.md
+force status
+force dashboard     # http://127.0.0.1:4777
+force claude        # or: force codex  (unattended; spends provider quota)
+```
+
+> The orchestrator prompt currently also refers to a `~/ds-lab/WORKFLOW.md` file that is not part of this repository. Making that workflow portable is planned; see [Known limitations](docs/guarantees.md#known-limitations).
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `force init` | Register the repository, scan it, record the spec hash, and take approval. Idempotent. |
+| `force claude.md` / `force agents.md` | Write the FORCE-managed section of `CLAUDE.md` / `AGENTS.md`, preserving other content. |
+| `force claude` / `force codex` | Preflight, reconcile, and run the orchestrator. `--fresh` starts a new session; `--yes` continues past the quota warning. |
+| `force status [--json]` | Show project state. |
+| `force recover-worker` | Inspect or recover worker locks (dry run unless `--apply`). |
+| `force dashboard [--port N]` | Serve the read-only dashboard on loopback. |
+
+## Configuration
+
+State lives in `~/.force/`.
+
+| Setting | Effect |
+|---|---|
+| `FORCE_HOME` | Use a different state directory. |
+| `DS_REASONING` | Worker reasoning effort for one run, e.g. `DS_REASONING=medium force claude`. |
+| `HERMES_HOME` | Use a different Hermes installation directory. |
+| `~/.force/dashboard-trusted-hosts` | Extra dashboard hostnames, one per line (see below). |
+
+Example trusted-hosts file:
+
+```text
+workstation.example-tailnet.ts.net
 ```
 
 ## Dashboard over Tailscale Serve
@@ -58,11 +119,7 @@ must match its local HTTP or configured HTTPS origin. Pages, assets, API
 reads and live streams share these checks. The HTTP interface accepts only
 GET and HEAD.
 
-## Worker execution
-
-The orchestrator delegates through the absolute per-run worker launcher given in its prompt. It calls the installed Hermes CLI (Hermes → OpenCode Go → `deepseek-v4.1-flash`, low reasoning) with the repository path and the brief's task scope, writes the worker output to the brief's `.out` file and ends it with an `EXIT=` line. Terminal output shows the current phase and task, orchestrator messages, worker launch and completion, test results, commits, retries and blockers. Set `DS_REASONING` when launching FORCE to request a different effort for that run. On launch, FORCE backs up and upgrades its original generated project runner; a custom project runner stays in place.
-
-### Persistent worker domains
+## Worker domains and lock recovery
 
 Begin each brief with `FORCE-Task: <plan task ID>` and `FORCE-Domain: <stable slug>`.
 Sequential tasks reuse a compatible Hermes session in that domain. Independent
@@ -126,48 +183,15 @@ separately from historical session totals. First-request figures depend on
 Hermes logging the request. Unavailable values are omitted. Go allowance is
 shown only from provider-reported data and cannot be derived from token counts.
 
-The launcher is copied at run startup. Existing runs and the global `ds`
-installation keep their current behavior. Domain lanes take effect on the next
-FORCE launch and do not import legacy `ds` session state.
+The launcher is copied at run startup. Existing runs keep their current behavior. Domain lanes take effect on the next
+FORCE launch.
 
-### Execution model and its limits
+## Development
 
-FORCE has one execution architecture: everything runs on this Mac as your user. **Host execution provides no hard filesystem or network isolation.** Orchestrators run unattended (Claude with `--permission-mode bypassPermissions`, Codex with `-s danger-full-access` and no approval prompts), and DeepSeek workers use Hermes's normal host tools. The protections are operational rules given to every orchestrator and worker, not enforcement:
+```bash
+pnpm typecheck
+(cd dashboard && corepack pnpm@9.15.9 typecheck && corepack pnpm@9.15.9 build)
+pnpm test           # build the dashboard first; one test serves its output
+```
 
-- workers get explicit repository paths and task scopes;
-- credentials are never placed in prompts, and FORCE redacts known secrets from logs and the dashboard;
-- no intentional changes to other repositories and no destructive operations outside the project;
-- no push or deploy without your explicit authorization (commits stay local);
-- the approved `dream_build.md` is never edited, and its approval is bound to its SHA-256;
-- completion is recorded only after FORCE's own independent checks pass.
-
-## Specification and completion
-
-FORCE reads the entire approved Markdown specification and binds authorization to its SHA-256. Headings, numbering and a phase list are optional. Claude and Codex use the same plan in `~/.force/plans/<project-id>/<spec-hash>/implementation-plan.json`. The plan traces requirements and acceptance conditions to source lines, records work and commits, and specifies checks for FORCE to rerun. The original specification stays approved and unchanged.
-
-FORCE records completion for the verified commit and plan hash. The dashboard and `force status` show this receipt. If independent checks fail, FORCE returns their diagnostics to the orchestrator for up to two correction runs. Earlier completion markers do not establish a verified receipt.
-
-## Documentation
-- `dream_build.md`: approved internal architecture
-- `docs/implementation-plan.md`: persistent plan and verification protocol
-- `docs/security-report.md`, `docs/takeover-report.md`: historical reports from the retired Docker architecture
-- `docs/e2e-report.md`: end-to-end results and the acceptance-criteria matrix
-- `PROGRESS.md`: phase log
-
-## Known limitations
-- No hard filesystem or network isolation (see *Execution model and its limits*).
-- Claude Code does not report the applied effort level; `--effort low` is passed but not observable.
-
-## Project Command Centre
-
-Click any project name on the dashboard’s Projects page. Its bookmarkable route
-is `/projects/command?id=<project-id>`. The live graph uses the existing FORCE
-event stream. The run selector opens historical sessions, including failed and
-interrupted runs when recorded. Click an agent or an edge to inspect its evidence.
-
-Solid arrows connect recorded launcher actions and worker results through the
-orchestrator. Dashed lines show phase dependencies or shared observed files.
-Local tool activity appears on the agent and in the feed. Older records may
-lack an event timestamp or a link between a session and a task. The graph leaves
-those details unreported. Resource samples cover attributable live worker
-launcher processes. Project token charts omit account subscription quotas.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
