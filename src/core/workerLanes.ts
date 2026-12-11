@@ -14,7 +14,11 @@ export function workerReasoning(env: NodeJS.ProcessEnv): string {
   return env.DS_REASONING || REASONING;
 }
 export const PROVIDER = "opencode-go";
-export const TOOLSETS = "terminal,file,code_execution,web,browser,todo";
+export const TOOLSETS = "terminal,file,code_execution,todo";
+/** Web and browser tools reach untrusted content and the network, so they are opt-in. */
+export function workerToolsets(webTools: boolean): string {
+  return webTools ? "terminal,file,code_execution,web,browser,todo" : TOOLSETS;
+}
 
 export interface Assignment { task: string; domain: string; lane: string; exception: boolean }
 export function validDomain(domain: string): boolean {

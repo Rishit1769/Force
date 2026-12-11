@@ -201,7 +201,7 @@ async function launch(
     stdinIsTTY: false,
     stdoutIsTTY: false,
     readLine: async () => "",
-    env: { ...process.env, HERMES_HOME: ctx.projectHome, ...options.env },
+    env: { ...process.env, HERMES_HOME: ctx.projectHome, FORCE_EXECUTION_MODE: "unattended", ...options.env },
     cwd: ctx.repo,
     spawn,
     now: () => Date.now(),
@@ -722,6 +722,37 @@ test("a worker lane blocker ends the run without a correction retry", async () =
   } finally { ctx.restore(); }
 });
 
+test("checked mode keeps Claude's permission checks, disables workers and withholds secrets", async () => {
+  const ctx = setup();
+  try {
+    const r = await launch(ctx, "claude", [], { env: { FORCE_EXECUTION_MODE: "", AWS_SECRET_ACCESS_KEY: "invented-aws-value" },
+      deps: { which: (name: string) => name === "hermes" ? null : "/usr/bin/fake" } });
+    const { args, options } = r.spawned[0];
+    assert.ok(!args.includes("bypassPermissions"));
+    assert.equal(args[args.indexOf("--permission-mode") + 1], "acceptEdits");
+    assert.equal(args[args.indexOf("--setting-sources") + 1], "user");
+    assert.equal(options.env!.FORCE_WORKER_RUNNER, undefined);
+    assert.equal(options.env!.AWS_SECRET_ACCESS_KEY, undefined);
+    assert.match(r.stdout, /Execution: CHECKED/);
+    const prompt = readFileSync(join(options.env!.FORCE_RUN_DIR!, "prompt.md"), "utf8");
+    assert.match(prompt, /Implement each task yourself/);
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("checked mode is refused for Codex before anything spawns", async () => {
+  const ctx = setup();
+  try {
+    const r = await launch(ctx, "codex", ["--checked"], { skipSpawn: true });
+    assert.equal(r.code, 3);
+    assert.match(r.stderr, /not supported for Codex/);
+    assert.equal(r.spawned.length, 0);
+  } finally {
+    ctx.restore();
+  }
+});
+
 test("an unusable configured workflow stops the launch", async () => {
   const ctx = setup();
   try {
@@ -745,6 +776,7 @@ test("the run keeps a copy of the chosen workflow and records its hash", async (
     assert.ok(readFileSync(join(runDir, "prompt.md"), "utf8").includes(join(runDir, "workflow.md")));
     const runtime = JSON.parse(readFileSync(join(runDir, "runtime.json"), "utf8"));
     assert.equal(runtime.workflow.source, "FORCE_WORKFLOW");
+    assert.equal(runtime.mode, "unattended");
   } finally {
     ctx.restore();
   }

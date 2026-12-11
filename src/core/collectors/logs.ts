@@ -12,6 +12,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildRedactor } from "../redact.ts";
+import { secretValues } from "../env.ts";
 import { srcAvailable, srcMissing, type Src } from "./hermes.ts";
 
 const DEFAULT_TAIL_BYTES = 65_536;
@@ -65,7 +66,7 @@ export function mainHermesHome(): string {
  * FORCE uses). Callers pass the same redactor to every log string they return.
  */
 export function logRedactor(hermesHome: string = process.env.HERMES_HOME || mainHermesHome()): (text: string) => string {
-  return buildRedactor([join(hermesHome, ".env")]);
+  return buildRedactor([join(hermesHome, ".env")], secretValues(process.env));
 }
 
 export interface RunLogs {

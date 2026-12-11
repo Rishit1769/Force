@@ -498,7 +498,7 @@ export function briefObjective(text: string): string | null {
   return line === undefined ? null : clip(line, 300);
 }
 
-/** The brief text appears verbatim in the worker's first prompt (runtime/worker.ts). */
+/** The brief text appears verbatim in the worker's first prompt (runtime/domain-worker.ts). */
 export function promptContainsBrief(prompt: string | null, brief: string): boolean {
   if (prompt === null) return false;
   const norm = (text: string): string => text.replace(/\s+/g, " ").trim();

@@ -11,14 +11,17 @@ import { readPlan } from "../src/core/plan.ts";
 import { readSpec } from "../src/core/spec.ts";
 import {
   acquireLane, assignment, hashText, laneRoot, MODEL, primerPath, PROVIDER, REASONING, readRecord,
-  recordTask, recordWorkerBlock, rotation, savePrimer, TOOLSETS, validDomain, workerReasoning, workerTaskBody, writeRecord, type LaneState, type Primer,
+  recordTask, recordWorkerBlock, rotation, savePrimer, validDomain, workerReasoning, workerToolsets, workerTaskBody, writeRecord, type LaneState, type Primer,
 } from "../src/core/workerLanes.ts";
 import { firstRequest, logPosition, sessionUsage, usageDelta } from "../src/core/workerUsage.ts";
 import { buildRedactor } from "../src/core/redact.ts";
+import { filterEnv, secretValues } from "../src/core/env.ts";
 
 const env = process.env;
+const forward = (env.FORCE_ENV_FORWARD ?? "").split(",").filter(Boolean);
+const TOOLSETS = workerToolsets(env.FORCE_WORKER_WEB_TOOLS === "1");
 const repo = env.FORCE_REPO!;
-const redact = buildRedactor([join(homedir(), ".hermes", ".env"), join(env.HERMES_HOME || join(homedir(), ".hermes"), ".env")]);
+const redact = buildRedactor([join(homedir(), ".hermes", ".env"), join(env.HERMES_HOME || join(homedir(), ".hermes"), ".env")], secretValues(env, forward));
 const home = env.FORCE_HOME_DIR!;
 const project = env.FORCE_PROJECT_ID!;
 const specHash = env.FORCE_SPEC_HASH!;
@@ -195,7 +198,7 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
   recordTask(root, pending);
   // Gate provider work until both locks identify the detached process group.
   const child = spawn("/bin/bash", ["-c", 'IFS= read -r gate && [ "$gate" = FORCE_START ] && exec "$@"', "force-worker", exe, ...args], { cwd: repo,
-    env: { ...env, PATH: dirname(exe) + ":" + env.FORCE_CLIENT_PATH },
+    env: { ...filterEnv(env, "worker", forward), PATH: dirname(exe) + ":" + env.FORCE_CLIENT_PATH },
     detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
   const invocation = child.pid === undefined ? {} : { hermesEffort };
   let stopping = false;

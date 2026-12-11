@@ -12,11 +12,17 @@ Commands:
   init        Register this repository and record dream_build.md (approval happens here)
   claude.md   Write the FORCE-managed section of CLAUDE.md
   agents.md   Write the FORCE-managed section of AGENTS.md
-  claude      Run Claude Code headless as orchestrator (DeepSeek workers via ds on this host)
-  codex       Run Codex headless as orchestrator (DeepSeek workers via ds on this host)
+  claude      Run Claude Code headless as orchestrator
+  codex       Run Codex headless as orchestrator
   status      Show project state
   recover-worker  Inspect or recover named worker locks (dry-run by default)
   dashboard   Open the local dashboard (http://127.0.0.1:4777)
+
+Run options (claude, codex):
+  --checked      Claude Code permission checks, no workers (default; not for codex)
+  --unattended   Bypass permission checks on this host and delegate to workers
+  --fresh        Start a new agent session
+  --yes          Continue when the worker quota is nearly used up
 
 force version   Print the version
 `;

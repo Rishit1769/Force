@@ -23,6 +23,8 @@ import { acquireLock, pidAlive, releaseLock } from "../core/lock.ts";
 import { PLAN_FILE, planDirectory, readPlan } from "../core/plan.ts";
 import { committedHead, verifyHost, verifyCommits } from "../core/verification.ts";
 import { forceHome, projectId } from "../core/paths.ts";
+import { ConfigError, executionMode, loadConfig, type ExecutionMode, type ForceConfig } from "../core/config.ts";
+import { filterEnv, secretValues } from "../core/env.ts";
 import { resolveWorkflow, WorkflowError, type Workflow } from "../core/workflow.ts";
 import { recoverWorkerLocks, WORKER_LOCK_BLOCKED_EXIT } from "../core/workerLock.ts";
 import { prepareWorkerProtocol, WORKER_PROTOCOL, WORKER_PROTOCOL_EXIT } from "../core/workerProtocol.ts";
@@ -262,14 +264,24 @@ async function launchOnce(
     return 2;
   }
 
+  let config: ForceConfig;
+  let mode: ExecutionMode;
   let workflow: Workflow;
   try {
+    config = loadConfig(io.env);
+    mode = executionMode(args, io.env, config);
     workflow = resolveWorkflow(io.env);
   } catch (error) {
-    if (!(error instanceof WorkflowError)) throw error;
+    if (!(error instanceof ConfigError || error instanceof WorkflowError)) throw error;
     warn(error.message);
     return 3;
   }
+  if (mode === "container") {
+    warn("Container runs are started by 'force " + orch + " --container' on the host.");
+    return 3;
+  }
+  // Workers decide their own approvals, so they only run in unattended mode.
+  const delegation = mode === "unattended" && io.env.FORCE_NO_WORKERS !== "1";
 
   const reg = openRegistry();
   let runId = "";
@@ -289,6 +301,11 @@ async function launchOnce(
     }
     const id = registered.id;
     lockProject = id;
+    if (mode === "checked" && orch === "codex") {
+      warn("Checked mode is not supported for Codex: its workspace sandbox blocks Git commits, which FORCE requires.\n" +
+        "Use 'force claude', or opt in with 'force codex --unattended' or 'force codex --container'.");
+      return 3;
+    }
 
     // ---- 6. lock ---------------------------------------------------------
     runId = makeRunId(io.now());
@@ -349,7 +366,7 @@ async function launchOnce(
 
     // ---- 4. binaries -----------------------------------------------------
     const binaries = new Map<string, string>();
-    for (const bin of [orch, "hermes"]) {
+    for (const bin of delegation ? [orch, "hermes"] : [orch]) {
       const found = deps.which(bin);
       if (found === null) {
         warn(bin + " not found on PATH.");
@@ -359,7 +376,7 @@ async function launchOnce(
     }
 
     // ---- 5. quota (best effort) -----------------------------------------
-    if (!assumeYes) {
+    if (delegation && !assumeYes) {
       let report: unknown = null;
       let readable = true;
       try {
@@ -430,7 +447,7 @@ async function launchOnce(
     const planTools = join(runDir, "plan-tools");
     for (const rel of [
       "runtime/check-plan.ts", "runtime/domain-worker.ts", "src/core/workerLanes.ts", "src/core/workerLock.ts", "src/core/workerProtocol.ts", "src/core/workerUsage.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
-      "src/core/safefs.ts", "src/core/spec.ts", "docs/implementation-plan.md",
+      "src/core/safefs.ts", "src/core/spec.ts", "src/core/env.ts", "docs/implementation-plan.md",
     ]) {
       const target = join(planTools, rel === "runtime/domain-worker.ts" ? "runtime/worker.ts" : rel);
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
@@ -442,18 +459,20 @@ async function launchOnce(
     const workflowFile = join(runDir, "workflow.md");
     writeFileSync(workflowFile, workflow.text, { mode: 0o400 });
     const configuredWorkerEffort = workerReasoning(io.env);
-    const workerRunner = installWorkerLauncher(installDir, join(planTools, "worker"), {
+    const workerRunner = delegation ? installWorkerLauncher(installDir, join(planTools, "worker"), {
       HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir, FORCE_LAUNCH_PID: String(process.pid),
       FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
       FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
       FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker.ts"),
       FORCE_HERMES_BIN: binaries.get("hermes")!,
       FORCE_CLIENT_PATH: io.env.PATH ?? "",
+      FORCE_ENV_FORWARD: config.forward.join(","), FORCE_WORKER_WEB_TOOLS: config.webTools ? "1" : "0",
       DS_REASONING: configuredWorkerEffort, FORCE_WORKER_PROTOCOL: WORKER_PROTOCOL,
-    });
+    }) : "";
     writeFileInside(runDir, "runtime.json", JSON.stringify({ projectId: id, runId,
-      execution: "local host", hermesHome: projectHome, worker: binaries.get("hermes"), laneProtocol: WORKER_PROTOCOL,
-      isolation: false, workerEffort: configuredWorkerEffort,
+      execution: "local host", mode, delegation, hermesHome: projectHome, worker: binaries.get("hermes") ?? null,
+      laneProtocol: WORKER_PROTOCOL, isolation: false, workerEffort: configuredWorkerEffort,
+      webTools: delegation && config.webTools, forwardedEnv: config.forward,
       workflow: { source: workflow.source, path: workflow.path, sha256: workflow.sha256 } }, null, 2), 0o600);
     if (startup.signal.aborted) return 130;
     if (readSpec(repo)?.hash !== spec.hash) {
@@ -461,8 +480,16 @@ async function launchOnce(
       warn("dream_build.md changed before launch. Re-approve with force init.");
       return 3;
     }
-    say(`Workers: project domain lanes → Hermes → DeepSeek V4.1 Flash (${configuredWorkerEffort}), local host execution.`);
     say(`Workflow: ${workflow.path} (${workflow.source}).`);
+    if (delegation) {
+      say("Execution: UNATTENDED on this host. Permission checks are bypassed and nothing is sandboxed.");
+      say(`Workers: project domain lanes → Hermes → DeepSeek V4.1 Flash (${configuredWorkerEffort}).`);
+    } else if (mode === "unattended") {
+      say("Execution: unattended without workers.");
+    } else {
+      say("Execution: CHECKED. Claude Code permission checks apply and workers are disabled. " +
+        "For unattended runs with workers, pass --unattended or set execution.mode in " + join(home, "config.json") + ".");
+    }
 
     // ---- 13. prompt ------------------------------------------------------
     const promptKind: PromptKind =
@@ -478,6 +505,8 @@ async function launchOnce(
       workerRunner,
       workerEffort: configuredWorkerEffort,
       workflowPath: workflowFile,
+      delegation,
+      webTools: config.webTools,
       workerProof: "Local host execution; no hard filesystem or network isolation.",
       planValidation: storedPlan.state === "invalid" ? `invalid (${storedPlan.reason})` : storedPlan.state,
       recovery: report === null ? undefined : renderRecovery(report),
@@ -527,8 +556,7 @@ async function launchOnce(
         "--output-format",
         "stream-json",
         "--verbose",
-        "--permission-mode",
-        "bypassPermissions",
+        ...(mode === "unattended" ? ["--permission-mode", "bypassPermissions"] : checkedClaudeArgs(planDir)),
         "--append-system-prompt-file",
         promptFile,
       ];
@@ -551,10 +579,10 @@ async function launchOnce(
     const gitConfigFile = join(runDir, "gitconfig");
     writeFileSync(gitConfigFile, minimalGitConfig(), { mode: 0o600 });
 
+    const gitIdentity = { GIT_CONFIG_GLOBAL: gitConfigFile, GIT_CONFIG_NOSYSTEM: "1" };
     const env: NodeJS.ProcessEnv = {
-      ...io.env,
-      GIT_CONFIG_GLOBAL: gitConfigFile,
-      GIT_CONFIG_NOSYSTEM: "1",
+      ...filterEnv(io.env, orch, config.forward),
+      ...gitIdentity,
       HERMES_HOME: projectHome,
       DS_REASONING: configuredWorkerEffort,
       FORCE_RUN_ID: runId,
@@ -565,12 +593,14 @@ async function launchOnce(
       FORCE_RUN_DIR: runDir,
       FORCE_REPO: repo,
       FORCE_HOME_DIR: home,
-
-      FORCE_WORKER_RUNNER: workerRunner,
+      ...(delegation ? { FORCE_WORKER_RUNNER: workerRunner } : {}),
     };
+    // Verification commands are written by the agent: no provider credentials.
+    const checkEnv: NodeJS.ProcessEnv = { ...filterEnv(io.env, "check", config.forward), ...gitIdentity };
 
     // ---- 16./17. spawn, record, stream ----------------------------------
-    const redact = buildRedactor([join(homedir(), ".hermes", ".env"), join(projectHome, ".env")]);
+    const redact = buildRedactor([join(homedir(), ".hermes", ".env"), join(projectHome, ".env")],
+      secretValues(io.env, config.forward));
     const stdoutLog = join(runDir, "stdout.log");
     const stderrLog = join(runDir, "stderr.log");
     let denialTool: string | null = null;
@@ -880,10 +910,16 @@ async function launchOnce(
             if (controller.signal.aborted || !specMatches()) break;
             let status: number | null = null;
             let diagnostic = "";
+            // FORCE runs these itself, outside the agent's permission checks.
+            if (mode === "checked" && !await confirmCheck(io, check.command)) {
+              verificationUnavailable = true;
+              warn("Verification needs your confirmation of each command in an interactive terminal.");
+              break;
+            }
             try {
               say("Verifying " + check.id + ": " + check.command);
               const result = await deps.runCheck({ repo, head, command: check.command,
-                env, timeoutMs: VERIFY_TIMEOUT_MS, signal: controller.signal });
+                env: checkEnv, timeoutMs: VERIFY_TIMEOUT_MS, signal: controller.signal });
               status = result.status;
               if (result.output) {
                 const safeOutput = redact(result.output).slice(-65_536);
@@ -966,6 +1002,22 @@ export function minimalGitConfig(): string {
   const name = get("user.name", "FORCE orchestrator");
   const email = get("user.email", "force@localhost");
   return `[user]\n\tname = ${name}\n\temail = ${email}\n[core]\n\tfsmonitor = false\n`;
+}
+
+async function confirmCheck(io: CliIo, command: string): Promise<boolean> {
+  if (!io.stdinIsTTY || !io.stdoutIsTTY) return false;
+  io.stdout.write("Run this verification command on your machine? Type y to run it:\n" + JSON.stringify(command) + "\n");
+  return (await io.readLine()).trim().toLowerCase() === "y";
+}
+
+/**
+ * Claude Code's own checks. Edits in the repository and the plan directory and
+ * local Git commits are allowed; everything else follows your user settings.
+ * Repository settings are excluded so a project cannot grant itself access.
+ */
+function checkedClaudeArgs(planDir: string): string[] {
+  return ["--permission-mode", "acceptEdits", "--setting-sources", "user", "--add-dir", planDir,
+    "--allowedTools", "Bash(git add *)", "Bash(git commit *)", "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)"];
 }
 
 function localCodexArgs(): string[] {

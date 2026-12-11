@@ -15,6 +15,8 @@ const args: PromptArgs = {
   workerEffort: "low",
   workerProof: "Local host execution; no hard filesystem or network isolation.",
   workflowPath: "/tmp/force/runs/r1/workflow.md",
+  delegation: true,
+  webTools: false,
 };
 
 test("start prompt requires full coverage and a validated plan before workers", () => {
@@ -47,4 +49,15 @@ test("resume prompt carries the run evidence and the same plan across orchestrat
   assert.match(prompt, /Review any dirty files before anything else/);
   assert.ok(prompt.includes(args.planPath));
   assert.match(prompt, /At launch the plan was valid/);
+});
+
+test("the prompt references the resolved workflow and drops workers when checks apply", () => {
+  const delegated = renderPrompt(args);
+  assert.ok(delegated.includes(args.workflowPath));
+  assert.doesNotMatch(delegated, /ds-lab/);
+  assert.match(delegated, /Workers have no web or browser tools/);
+  assert.match(renderPrompt({ ...args, webTools: true }), /Workers have web and browser tools/);
+  const checked = renderPrompt({ ...args, delegation: false });
+  assert.ok(!checked.includes(args.workerRunner));
+  assert.match(checked, /Implement each task yourself/);
 });

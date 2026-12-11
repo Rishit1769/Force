@@ -80,7 +80,9 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   writeFileSync(join(hermes, "logs", "agent.log"), "");
   const env = { ...process.env, HERMES_HOME: hermes, FORCE_REPO: repo, FORCE_HOME_DIR: home,
     FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: validator, FORCE_SPEC_HASH: spec.hash,
-    FORCE_PROJECT_ID: project, FORCE_WORKER_PROTOCOL: WORKER_PROTOCOL, FORCE_HERMES_BIN: hermesShim, FORCE_RUN_ID: "r-fixture", FORCE_CLIENT_PATH: process.env.PATH };
+    FORCE_PROJECT_ID: project, FORCE_WORKER_PROTOCOL: WORKER_PROTOCOL, FORCE_HERMES_BIN: hermesShim, FORCE_RUN_ID: "r-fixture", FORCE_CLIENT_PATH: process.env.PATH,
+    FORCE_ENV_FORWARD: "FAKE_LANE_PAUSE,FAKE_LANE_PAUSE_MS,FAKE_LANE_FAIL",
+    ANTHROPIC_API_KEY: "invented-orchestrator-key", UNLISTED_SETTING: "invented-unlisted-value" };
   const runArgs = async (args: string[], extras: NodeJS.ProcessEnv = {}, onSpawn?: (pid: number) => void) => {
     const child = spawn(process.execPath, ["--no-warnings", worker, ...args], { cwd: repo, env: { ...env, ...extras }, stdio: ["ignore", "pipe", "pipe"] });
     if (onSpawn) onSpawn(child.pid!);
@@ -152,6 +154,8 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   const firstRecord = taskRecords(root)[0];
   assert.equal(firstRecord.mode, "fresh");
   assert.equal(firstRecord.first?.written, 4);
+  // Hermes receives only allowlisted variables and no web tools by default.
+  assert.match(readFileSync(join(repo, "1.out"), "utf8"), /"tools":"terminal,file,code_execution,todo","leaked":\[\]/);
   execFileSync("git", ["-C", repo, "add", "dream_build.md"]);
   execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Approved fixture"]);
   const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();

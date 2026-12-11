@@ -36,8 +36,8 @@ function collectLiterals(file: string, into: Set<string>): void {
   }
 }
 
-export function buildRedactor(secretFiles: string[]): (s: string) => string {
-  const literals = new Set<string>();
+export function buildRedactor(secretFiles: string[], values: string[] = []): (s: string) => string {
+  const literals = new Set<string>(values.filter((value) => value.length >= 8));
   for (const file of secretFiles) collectLiterals(file, literals);
   const ordered = [...literals].sort((a, b) => b.length - a.length);
 

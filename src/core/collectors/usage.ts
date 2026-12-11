@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { filterEnv } from "../env.ts";
 import { epochIso, srcAvailable, srcMissing, type Src } from "./hermes.ts";
 
 export interface UsageData {
@@ -50,7 +51,7 @@ export function usageWindows(options: { bin?: string; force?: boolean } = {}): S
     const stdout = execFileSync(
       hermesBin(options),
       ["usage", "--provider", "opencode-go", "--json"],
-      { encoding: "utf8", timeout: TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] },
+      { encoding: "utf8", timeout: TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"], env: filterEnv(process.env, "worker") },
     );
     const parsed = JSON.parse(stdout) as unknown;
     const windows =
