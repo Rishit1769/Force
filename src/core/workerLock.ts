@@ -273,3 +273,70 @@ export function recoverWorkerLocks(root: string, names: string[], apply: boolean
 export function projectWorkerLocks(root: string) {
   return inspectLocks(root, legacyLockNames(root), false, false, "", true).filter(lock => lock.state !== "unlocked");
 }
+
+export interface LeaseDetail {
+  name: string;
+  ownership: "live" | "terminated" | "unknown";
+  pid: number | null;
+  group: number | null;
+  identity: string | null;
+  boot: string | null;
+  sameBoot: boolean | null;
+  task: string | null;
+  run: string | null;
+  session: string | null;
+  acquiredAt: string | null;
+  heartbeat: string | null;
+}
+
+export interface LeaseRecovery {
+  name: string;
+  recoveredAt: string;
+  context: string | null;
+  pid: number | null;
+  task: string | null;
+  run: string | null;
+}
+
+function ownerFields(raw: string): Partial<Owner> {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    return typeof value === "object" && value !== null ? value as Partial<Owner> : {};
+  } catch { return {}; }
+}
+
+const text = (value: unknown): string | null => typeof value === "string" ? value : null;
+const count = (value: unknown): number | null => Number.isSafeInteger(value) ? value as number : null;
+const stamp = (value: unknown): string | null =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 && value < 8.64e15 ? new Date(value).toISOString() : null;
+
+/** Read-only view of current leases and past recoveries. The lease token is never returned. */
+export function workerLockDetails(root: string, limit = 100): { leases: LeaseDetail[]; recoveries: LeaseRecovery[] } {
+  const file = join(root, "worker-locks.sqlite");
+  try { lstatSync(file); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { leases: [], recoveries: [] };
+    throw error;
+  }
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 2000");
+    const has = (table: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined;
+    const leases = !has("leases") ? [] : (db.prepare("SELECT name, owner FROM leases ORDER BY name LIMIT ?").all(limit) as { name: string; owner: string }[])
+      .map(row => {
+        const owner = ownerFields(row.owner);
+        let sameBoot: boolean | null = null;
+        try { sameBoot = typeof owner.boot === "string" ? owner.boot === bootIdentity() : null; } catch { /* Unknown. */ }
+        return { name: row.name, ownership: assess(row.owner).ownership, pid: count(owner.pid), group: count(owner.group),
+          identity: text(owner.identity), boot: text(owner.boot), sameBoot, task: text(owner.task), run: text(owner.run),
+          session: text(owner.session), acquiredAt: stamp(owner.acquiredAt), heartbeat: stamp(owner.heartbeat) };
+      });
+    const recoveries = !has("recoveries") ? [] : (db.prepare(
+      "SELECT name, owner, recovered_at AS recoveredAt, context FROM recoveries ORDER BY recovered_at DESC LIMIT ?",
+    ).all(limit) as { name: string; owner: string; recoveredAt: string; context: string | null }[]).map(row => {
+      const owner = ownerFields(row.owner);
+      return { name: row.name, recoveredAt: row.recoveredAt, context: row.context, pid: count(owner.pid), task: text(owner.task), run: text(owner.run) };
+    });
+    return { leases, recoveries };
+  } finally { db.close(); }
+}
