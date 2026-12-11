@@ -176,3 +176,4 @@ input[type="search"], input[type="text"], .field { border: 1px solid var(--line)
 .task-card[data-status="waiting"] { border-color: var(--line); }
 .task-card[aria-current="true"] { outline: 2px solid var(--accent); }
 .graph-note { flex: none; padding: 4px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 11px; }
+.grid.dense th, .grid.dense td { padding: 5px 7px; white-space: nowrap; overflow-wrap: normal; }

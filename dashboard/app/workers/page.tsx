@@ -8,9 +8,9 @@ import { attemptStatus, STATUS_LABEL, type Status } from "@/lib/model";
 
 type Key = "id" | "task" | "state" | "started" | "elapsed" | "attempt" | "lane";
 const COLUMNS: { label: string; key?: Key }[] = [
-  { label: "Attempt ID", key: "id" }, { label: "Task", key: "task" }, { label: "Session" }, { label: "Integration" },
+  { label: "Attempt", key: "id" }, { label: "Task", key: "task" }, { label: "Lane", key: "lane" }, { label: "Session" }, { label: "Integration" },
   { label: "Process" }, { label: "State", key: "state" }, { label: "Started", key: "started" }, { label: "Elapsed", key: "elapsed" },
-  { label: "Heartbeat" }, { label: "Try", key: "attempt" }, { label: "Lane", key: "lane" },
+  { label: "Heartbeat" }, { label: "Try", key: "attempt" },
 ];
 
 export default function Page(): React.ReactElement {
@@ -60,7 +60,7 @@ export default function Page(): React.ReactElement {
       </PaneHead>
       <div className="scroll">
         {rows.length === 0 ? <Empty>{loading ? "Loading attempts…" : "No worker attempt is recorded for this project."}</Empty> : (
-          <table className="grid">
+          <table className="grid dense">
             <thead>
               <tr>
                 {COLUMNS.map(column => (
@@ -78,16 +78,16 @@ export default function Page(): React.ReactElement {
               {shown.map(({ a, state, process, lease }) => (
                 <tr key={a.id} {...row({ kind: "attempt", id: a.id })}>
                   <td className="nowrap" title={a.id}>{a.id.slice(0, 8)}</td>
-                  <td className="nowrap">{a.task}</td>
-                  <td className="nowrap" title={a.session ?? "not recorded"}>{a.session?.slice(0, 14) ?? "—"}</td>
-                  <td className="nowrap" title={"Hermes · OpenCode Go · " + a.model}>Hermes · {a.model}</td>
+                  <td>{a.task}</td>
+                  <td>{a.lane}</td>
+                  <td title={a.session ?? "not recorded"}>{a.session?.slice(0, 12) ?? "—"}</td>
+                  <td className="nowrap" title={"Hermes · OpenCode Go · " + a.model}>Hermes · OpenCode</td>
                   <td className="nowrap">{process ? "PID " + process.pid : "—"}</td>
                   <td className="nowrap"><State status={state} /></td>
                   <td className="nowrap" title={stamp(a.started)}>{time(a.started)}</td>
                   <td className="nowrap">{elapsed(a.started, a.durationMs, a.running, now)}</td>
                   <td className="nowrap" title="Diagnostic only; ownership is decided by process identity">{lease?.heartbeat ? time(lease.heartbeat) : "—"}</td>
                   <td>{a.number}</td>
-                  <td>{a.lane}</td>
                 </tr>
               ))}
             </tbody>
