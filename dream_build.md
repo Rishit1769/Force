@@ -1,5 +1,7 @@
 # dream_build.md — FORCE
 
+> **Historical design document.** It describes an earlier Docker-isolated architecture that FORCE no longer uses. For current behaviour see [README.md](README.md) and [docs/architecture.md](docs/architecture.md).
+
 > The authoritative spec. The orchestrator builds exactly what is here, no more.
 > Sections marked 🔒 need human approval before the build starts, and again for any deviation.
 
