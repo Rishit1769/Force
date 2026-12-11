@@ -93,6 +93,18 @@ export function tickStep(pxPerMs: number, minPx = 90): number {
   return STEPS.find(step => step * pxPerMs >= minPx) ?? STEPS[STEPS.length - 1];
 }
 
+export interface WorkerLike { brief: string | null; sessionId: string | null }
+
+/**
+ * The live-activity record for an attempt. Activity is keyed by brief path and
+ * attempts by file name, and a retry reuses the brief, so the session must agree.
+ */
+export function agentFor<W extends WorkerLike>(workers: W[], attempt: { run: string; brief: string | null; session: string | null; running: boolean }, runId: string | null): W | undefined {
+  if (attempt.brief === null || runId !== attempt.run) return undefined;
+  const worker = workers.find(w => w.brief?.split("/").at(-1) === attempt.brief);
+  return worker && (attempt.session === null ? attempt.running : worker.sessionId === attempt.session) ? worker : undefined;
+}
+
 export interface GraphTask { id: string; description: string; state: string }
 export interface GraphPhase { id: string; description: string; state: string; dependsOn: string[]; tasks: GraphTask[] }
 export interface GraphNode { phase: GraphPhase; stage: number; x: number; y: number; width: number; height: number }

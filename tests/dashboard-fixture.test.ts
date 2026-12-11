@@ -34,6 +34,7 @@ test("the workstation API describes a busy, recovering project without leaking l
   const locks = (await get(fixture.id + "/locks")).data;
   const ownership = Object.fromEntries(locks.leases.map((l: { name: string; ownership: string }) => [l.name, l.ownership]));
   assert.deepEqual(ownership, { launcher: "terminated", planning: "live", storage: "live" });
+  assert.equal(locks.leases.find((l: { name: string }) => l.name === "launcher").eligibility, "eligible during active runs");
   assert.deepEqual(locks.legacy.map((l: { name: string }) => l.name), ["docs"]);
   assert.equal(locks.recoveries[0].name, "parser");
 

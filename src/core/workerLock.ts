@@ -207,6 +207,11 @@ export interface LockInspection {
   eligibility: string | null;
 }
 
+function currentVerdict(ownership: "live" | "terminated" | "unknown"): { reason: string; eligibility: string } {
+  return ownership === "terminated" ? { reason: "recorded owner and child group are gone", eligibility: "eligible during active runs" }
+    : { reason: ownership === "live" ? "live worker or child process group" : "ownership unproven", eligibility: "ineligible" };
+}
+
 function inspectLocks(root: string, names: string[], apply: boolean, legacyQuiesced: boolean, context: string, includeCurrent: boolean) {
   const inspect = (db: DatabaseSync | null) => {
     const currentNames = includeCurrent && db ? db.prepare("SELECT name FROM leases").all() as { name: string }[] : [];
@@ -240,10 +245,7 @@ function inspectLocks(root: string, names: string[], apply: boolean, legacyQuies
       if (current && raw !== undefined) {
         const recoverable = current.ownership === "terminated";
         if (recoverable && apply) archive(db!, name, raw, context);
-        results.push({ name, source: "current", ...current,
-          reason: recoverable ? "recorded owner and child group are gone" :
-            current.ownership === "live" ? "live worker or child process group" : "ownership unproven",
-          eligibility: recoverable ? "eligible during active runs" : "ineligible",
+        results.push({ name, source: "current", ...current, ...currentVerdict(current.ownership),
           state: recoverable ? apply ? "recovered" : "recoverable" : "active or ownership unproven" });
       }
       return results;
@@ -287,6 +289,8 @@ export interface LeaseDetail {
   session: string | null;
   acquiredAt: string | null;
   heartbeat: string | null;
+  reason: string;
+  eligibility: string;
 }
 
 export interface LeaseRecovery {
@@ -327,7 +331,8 @@ export function workerLockDetails(root: string, limit = 100): { leases: LeaseDet
         const owner = ownerFields(row.owner);
         let sameBoot: boolean | null = null;
         try { sameBoot = typeof owner.boot === "string" ? owner.boot === bootIdentity() : null; } catch { /* Unknown. */ }
-        return { name: row.name, ownership: assess(row.owner).ownership, pid: count(owner.pid), group: count(owner.group),
+        const { ownership } = assess(row.owner);
+        return { name: row.name, ownership, ...currentVerdict(ownership), pid: count(owner.pid), group: count(owner.group),
           identity: text(owner.identity), boot: text(owner.boot), sameBoot, task: text(owner.task), run: text(owner.run),
           session: text(owner.session), acquiredAt: stamp(owner.acquiredAt), heartbeat: stamp(owner.heartbeat) };
       });

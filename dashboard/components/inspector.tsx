@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Copy, Empty, Group, PaneHead, Row, State, elapsed, stamp } from "./ui";
 import { useNow } from "./clock";
 import { useStore } from "./store";
-import { attemptStatus } from "@/lib/model";
+import { agentFor, attemptStatus } from "@/lib/model";
 import type { Attempt } from "@/lib/types";
 
 function AttemptList({ attempts, now }: { attempts: Attempt[]; now: number }) {
@@ -69,7 +69,7 @@ export function Inspector(): React.ReactElement {
     );
   }
   if (attempt) {
-    const agent = activity?.workers.find(w => w.brief === attempt.brief && w.sessionId === attempt.session);
+    const agent = agentFor(activity?.workers ?? [], attempt, activity?.run?.id ?? null);
     const held = locks?.leases.filter(l => l.task === attempt.task && l.run === attempt.run) ?? [];
     const process = execution?.live.find(w => attempt.running && w.run === attempt.run && w.brief === attempt.brief);
     return (
