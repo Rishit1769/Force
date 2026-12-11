@@ -17,16 +17,31 @@ Orchestration infrastructure for autonomous coding agents. FORCE takes an approv
 
 ## Execution workstation
 
-![Worker timeline with one lane per worker domain and the selected attempt's details](docs/images/workstation.png)
+`force dashboard` serves a read-only workstation with eight screens.
 
-![Task dependency graph grouped by plan phase](docs/images/dependency-graph.png)
+![Command network: the orchestrator surrounded by one node per worker lane, with an event stream and inspector](docs/images/command-network.png)
+
+![Execution timeline with one lane per worker domain and the selected attempt's details](docs/images/workstation.png)
+
+| Screen | Shows |
+|---|---|
+| Execution timeline | One lane per worker domain, from recorded start times and durations |
+| Task dependency graph | Plan phases by dependency depth |
+| Command network | The orchestrator and its worker lanes as a topology, with replay |
+| Worker sessions | Every recorded attempt |
+| Execution inspector | Attempt history, output and artifacts for one task |
+| Lock registry | Run lock, lane leases and recoveries |
+| Logs | Orchestrator events and stderr, worker output |
+| Project and plan explorer | Approval, plan, runs and check results |
 
 <details>
-<summary>More views: worker sessions, execution inspector, lock registry, plan explorer</summary>
+<summary>The other six screens</summary>
 
+![Task dependency graph grouped by plan phase](docs/images/dependency-graph.png)
 ![Worker session table](docs/images/worker-sessions.png)
 ![Execution inspector with attempt history and output](docs/images/execution-inspector.png)
 ![Lock registry with stale-lock diagnostics](docs/images/lock-registry.png)
+![Log view with the selected line's details](docs/images/logs.png)
 ![Project and plan explorer](docs/images/plan-explorer.png)
 
 </details>
@@ -41,7 +56,7 @@ See [docs/dashboard.md](docs/dashboard.md).
 - **Worker lanes and locks.** Each lane and task is locked while a worker runs; stale locks are recovered using process identity.
 - **Bounded recovery.** Interrupted runs are reconciled; failed verification gets up to two correction runs.
 - **Independent verification.** The plan's checks are rerun in a fresh clone of the verified commit.
-- **Observability.** A read-only loopback [execution workstation](docs/dashboard.md): worker timeline, plan dependency graph, attempts, locks, logs, Git history and recorded token usage.
+- **Observability.** A read-only loopback [execution workstation](docs/dashboard.md): worker timeline, command network, plan dependency graph, attempts, locks, logs, Git history and recorded token usage.
 
 ## Architecture
 

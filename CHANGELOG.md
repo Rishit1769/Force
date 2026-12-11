@@ -8,8 +8,9 @@ First public version.
   `recover-worker`, `dashboard`.
 - Hash-bound specification approval, persistent plans and independent verification.
 - Worker lanes, locks, stale-lock recovery and interrupted-run recovery.
-- Read-only execution workstation: worker-lane timeline, dependency graph, worker
-  sessions, execution inspector, lock registry, log viewer and plan explorer.
+- Read-only execution workstation with eight screens: worker-lane timeline,
+  dependency graph, command network with replay, worker sessions, execution
+  inspector, lock registry, log viewer and plan explorer.
 - Execution modes: `checked` (default), `unattended` (opt-in) and experimental
   `container`, explained by `force modes`. Unsupported combinations and unknown
   options are refused. Checked mode has no workers.
