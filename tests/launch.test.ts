@@ -721,3 +721,31 @@ test("a worker lane blocker ends the run without a correction retry", async () =
     assert.match(result.stdout, /Worker lock contention/);
   } finally { ctx.restore(); }
 });
+
+test("an unusable configured workflow stops the launch", async () => {
+  const ctx = setup();
+  try {
+    const r = await launch(ctx, "claude", [], { skipSpawn: true, env: { FORCE_WORKFLOW: join(ctx.home, "absent.md") } });
+    assert.equal(r.code, 3);
+    assert.match(r.stderr, /file not found/);
+    assert.equal(r.spawned.length, 0);
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("the run keeps a copy of the chosen workflow and records its hash", async () => {
+  const ctx = setup();
+  try {
+    const file = join(ctx.home, "mine.md");
+    writeFileSync(file, "my rules\n");
+    const r = await launch(ctx, "claude", [], { env: { FORCE_WORKFLOW: file } });
+    const runDir = r.spawned[0].options.env!.FORCE_RUN_DIR!;
+    assert.equal(readFileSync(join(runDir, "workflow.md"), "utf8"), "my rules\n");
+    assert.ok(readFileSync(join(runDir, "prompt.md"), "utf8").includes(join(runDir, "workflow.md")));
+    const runtime = JSON.parse(readFileSync(join(runDir, "runtime.json"), "utf8"));
+    assert.equal(runtime.workflow.source, "FORCE_WORKFLOW");
+  } finally {
+    ctx.restore();
+  }
+});

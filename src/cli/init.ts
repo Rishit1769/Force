@@ -17,6 +17,7 @@ import { PROJECT_RUNNER, PROJECT_RUNNER_CONTENT } from "../core/runtime/workerLa
 import { safeScan } from "../core/scan.ts";
 import { readSpec } from "../core/spec.ts";
 import { resolveRepo } from "./common.ts";
+import { SPEC_TEMPLATE } from "../core/workflow.ts";
 
 export interface CliIo {
   stdout: { write(chunk: string): unknown };
@@ -96,7 +97,7 @@ function readProtectedFile(): string[] {
 /** FR-1 / §8.6: never initialize a home directory, a tool dir, or an explicit protected path. */
 export function isProtectedPath(root: string): boolean {
   const home = homedir();
-  const exact = new Set([canon("/"), canon(home), canon(join(home, "ds-lab")), canon(forceHome())]);
+  const exact = new Set([canon("/"), canon(home), canon(forceHome())]);
   if (exact.has(root)) return true;
 
   const inside = [
@@ -208,7 +209,7 @@ export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<
     });
 
     if (spec === null) {
-      say(io, "No dream_build.md found. Write one from ~/ds-lab/templates/dream_build.md, then run force init again.");
+      say(io, `No dream_build.md found. Copy ${SPEC_TEMPLATE} to dream_build.md, fill it in, then run force init again.`);
     }
     if (spec?.approvalIssue != null) warn(io, spec.approvalIssue);
     if (changedSinceApproval) {

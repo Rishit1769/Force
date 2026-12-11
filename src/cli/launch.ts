@@ -23,6 +23,7 @@ import { acquireLock, pidAlive, releaseLock } from "../core/lock.ts";
 import { PLAN_FILE, planDirectory, readPlan } from "../core/plan.ts";
 import { committedHead, verifyHost, verifyCommits } from "../core/verification.ts";
 import { forceHome, projectId } from "../core/paths.ts";
+import { resolveWorkflow, WorkflowError, type Workflow } from "../core/workflow.ts";
 import { recoverWorkerLocks, WORKER_LOCK_BLOCKED_EXIT } from "../core/workerLock.ts";
 import { prepareWorkerProtocol, WORKER_PROTOCOL, WORKER_PROTOCOL_EXIT } from "../core/workerProtocol.ts";
 import { laneRoot, workerBlock, workerReasoning } from "../core/workerLanes.ts";
@@ -261,6 +262,15 @@ async function launchOnce(
     return 2;
   }
 
+  let workflow: Workflow;
+  try {
+    workflow = resolveWorkflow(io.env);
+  } catch (error) {
+    if (!(error instanceof WorkflowError)) throw error;
+    warn(error.message);
+    return 3;
+  }
+
   const reg = openRegistry();
   let runId = "";
   let locked = false;
@@ -429,6 +439,8 @@ async function launchOnce(
     writeFileSync(join(planTools, "package.json"), '{"type":"module"}', { mode: 0o600 });
 
 
+    const workflowFile = join(runDir, "workflow.md");
+    writeFileSync(workflowFile, workflow.text, { mode: 0o400 });
     const configuredWorkerEffort = workerReasoning(io.env);
     const workerRunner = installWorkerLauncher(installDir, join(planTools, "worker"), {
       HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir, FORCE_LAUNCH_PID: String(process.pid),
@@ -441,7 +453,8 @@ async function launchOnce(
     });
     writeFileInside(runDir, "runtime.json", JSON.stringify({ projectId: id, runId,
       execution: "local host", hermesHome: projectHome, worker: binaries.get("hermes"), laneProtocol: WORKER_PROTOCOL,
-      isolation: false, workerEffort: configuredWorkerEffort }, null, 2), 0o600);
+      isolation: false, workerEffort: configuredWorkerEffort,
+      workflow: { source: workflow.source, path: workflow.path, sha256: workflow.sha256 } }, null, 2), 0o600);
     if (startup.signal.aborted) return 130;
     if (readSpec(repo)?.hash !== spec.hash) {
       setStateVia(reg, id, "awaiting_approval", "Approved specification changed before launch");
@@ -449,6 +462,7 @@ async function launchOnce(
       return 3;
     }
     say(`Workers: project domain lanes → Hermes → DeepSeek V4.1 Flash (${configuredWorkerEffort}), local host execution.`);
+    say(`Workflow: ${workflow.path} (${workflow.source}).`);
 
     // ---- 13. prompt ------------------------------------------------------
     const promptKind: PromptKind =
@@ -463,6 +477,7 @@ async function launchOnce(
       planGuide: join(planTools, "docs", "implementation-plan.md"),
       workerRunner,
       workerEffort: configuredWorkerEffort,
+      workflowPath: workflowFile,
       workerProof: "Local host execution; no hard filesystem or network isolation.",
       planValidation: storedPlan.state === "invalid" ? `invalid (${storedPlan.reason})` : storedPlan.state,
       recovery: report === null ? undefined : renderRecovery(report),

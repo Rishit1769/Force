@@ -14,6 +14,7 @@ const args: PromptArgs = {
   workerRunner: "/tmp/force/run-worker.sh",
   workerEffort: "low",
   workerProof: "Local host execution; no hard filesystem or network isolation.",
+  workflowPath: "/tmp/force/runs/r1/workflow.md",
 };
 
 test("start prompt requires full coverage and a validated plan before workers", () => {
