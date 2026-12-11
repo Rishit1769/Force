@@ -156,14 +156,17 @@ export async function runInContainer(command: "init" | "claude" | "codex" | "sta
   mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
 
   const launches = command === "claude" || command === "codex";
-  const envNames = [...(launches ? CREDENTIALS[command] : []), ...config.forward].filter((key) => io.env[key] !== undefined);
+  const containerEnv: Record<string, string> = {
+    HOME: "/state/home", FORCE_HOME: "/state/force", FORCE_CONTAINER: "1", FORCE_NO_WORKERS: "1",
+    FORCE_ENV_FORWARD: config.forward.join(","), ...(launches ? { FORCE_EXECUTION_MODE: "unattended" } : {}),
+  };
+  // A forwarded host value must not override the container's own paths or FORCE settings.
+  const envNames = [...(launches ? CREDENTIALS[command] : []), ...config.forward].filter((key) =>
+    io.env[key] !== undefined && !(key in containerEnv) && !["PATH", "TMPDIR"].includes(key) && !key.startsWith("DOCKER_"));
   const dockerArgs = containerArgs({
     image, name, repo, state, uid: process.getuid!(), gid: process.getgid!(),
     tty: io.stdinIsTTY && io.stdoutIsTTY, settings: config.container, envNames,
-    env: {
-      HOME: "/state/home", FORCE_HOME: "/state/force", FORCE_CONTAINER: "1", FORCE_NO_WORKERS: "1",
-      FORCE_ENV_FORWARD: config.forward.join(","), ...(launches ? { FORCE_EXECUTION_MODE: "unattended" } : {}),
-    },
+    env: containerEnv,
     command: ["force", command, ...args.filter((arg) => arg !== "--container")],
   });
   if (launches) {

@@ -53,6 +53,8 @@ test("container mode is chosen only explicitly", () => {
 
 test("the container is unprivileged, limited and sees only the repository and its state", () => inRepo(async ({ repo, home, io }) => {
   const client = fakeDocker();
+  io.env.FORCE_ENV_FORWARD = "HOME,PATH,FORCE_HOME,DEPLOY_TARGET";
+  io.env.DEPLOY_TARGET = "staging";
   assert.equal(await runInContainer("claude", ["--container", "--fresh"], io, client), 0);
   const { args, env } = client.runs[0];
   const value = (flag: string) => args[args.indexOf(flag) + 1];
@@ -73,6 +75,8 @@ test("the container is unprivileged, limited and sees only the repository and it
   assert.ok(!args.join(" ").includes("invented"));
   assert.equal(env.ANTHROPIC_API_KEY, "invented-key-value");
   assert.equal(env.GITHUB_TOKEN, undefined);
+  assert.ok(args.includes("DEPLOY_TARGET") && args.includes("HOME=/state/home"));
+  assert.ok(!args.includes("HOME") && !args.includes("PATH") && !args.includes("FORCE_HOME"));
   assert.deepEqual(args.slice(-3), ["force", "claude", "--fresh"]);
   assert.equal(client.removed.length, 1);
 }));
