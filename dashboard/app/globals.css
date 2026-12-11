@@ -180,7 +180,8 @@ input[type="search"], input[type="text"], .field { border: 1px solid var(--line)
 
 .split { flex: 1; display: grid; min-height: 0; grid-template: "attempts output" minmax(0, 1fr) "artifacts artifacts" minmax(0, 32%) / 260px minmax(0, 1fr); }
 .attempts { grid-area: attempts; overflow: auto; border-right: 1px solid var(--line); }
-.output { grid-area: output; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.split > .output { grid-area: output; }
+.output { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .artifacts { grid-area: artifacts; overflow: auto; border-top: 1px solid var(--line); }
 .attempt-card { display: grid; width: 100%; gap: 2px; padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--line); border-left: 2px solid transparent; font: 11px/1.5 var(--mono); }
 .attempt-card > span:first-child { display: flex; justify-content: space-between; gap: 8px; }
