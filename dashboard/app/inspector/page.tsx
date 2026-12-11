@@ -6,7 +6,7 @@ import { useStore } from "@/components/store";
 import { useSelectRow } from "@/components/select-row";
 import { Copy, Empty, PaneHead, State, elapsed, stamp } from "@/components/ui";
 import { useResource } from "@/lib/api";
-import { attemptStatus, parseLogLine } from "@/lib/model";
+import { agentFor, attemptStatus, parseLogLine } from "@/lib/model";
 import type { Attempt, LogContent } from "@/lib/types";
 
 export default function Page(): React.ReactElement {
@@ -36,7 +36,7 @@ export default function Page(): React.ReactElement {
     ...(a.brief ? [{ attempt: a, kind: "Brief", name: a.brief, file: execution?.briefs.find(f => f.name === a.brief) }] : []),
     ...(a.output ? [{ attempt: a, kind: "Output", name: a.output, file: execution?.outputs.find(f => f.name === a.output) }] : []),
   ]);
-  const agent = current && activity?.workers.find(w => w.brief === current.brief && w.sessionId === current.session);
+  const agent = current && agentFor(activity?.workers ?? [], current, activity?.run?.id ?? null);
 
   return (
     <>

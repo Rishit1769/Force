@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { attemptStatus, buildTimeline, layoutGraph, parseLogLine, taskStatus, tickStep, duration } from "../dashboard/lib/model.ts";
+import { agentFor, attemptStatus, buildTimeline, layoutGraph, parseLogLine, taskStatus, tickStep, duration } from "../dashboard/lib/model.ts";
 
 const attempt = (over: Partial<Parameters<typeof attemptStatus>[0]> = {}) => ({
   id: "a", run: "r", task: "T1", lane: "core", number: 1, started: "2026-01-01T00:00:00.000Z",
@@ -54,4 +54,14 @@ test("log lines report only the type and time they carry", () => {
   assert.equal(parseLogLine("{broken", 3).type, null);
   assert.equal(duration(125_000), "2m 05s");
   assert.equal(duration(null), "—");
+});
+
+test("an attempt finds its activity record by brief file and session", () => {
+  const workers = [{ brief: "docs/review/briefs/a.md", sessionId: "s2" }];
+  const of = (over: object) => agentFor(workers, { run: "r", brief: "a.md", session: "s2", running: false, ...over }, "r");
+  assert.equal(of({}), workers[0]);
+  assert.equal(of({ session: "s1" }), undefined);
+  assert.equal(of({ session: null }), undefined);
+  assert.equal(of({ session: null, running: true }), workers[0]);
+  assert.equal(of({ run: "other" }), undefined);
 });
