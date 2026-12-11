@@ -81,7 +81,7 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   const env = { ...process.env, HERMES_HOME: hermes, FORCE_REPO: repo, FORCE_HOME_DIR: home,
     FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: validator, FORCE_SPEC_HASH: spec.hash,
     FORCE_PROJECT_ID: project, FORCE_WORKER_PROTOCOL: WORKER_PROTOCOL, FORCE_HERMES_BIN: hermesShim, FORCE_RUN_ID: "r-fixture", FORCE_CLIENT_PATH: process.env.PATH,
-    FORCE_ENV_FORWARD: "FAKE_LANE_PAUSE,FAKE_LANE_PAUSE_MS,FAKE_LANE_FAIL",
+    FORCE_ENV_FORWARD: "FAKE_LANE_PAUSE,FAKE_LANE_RELEASE,FAKE_LANE_FAIL",
     ANTHROPIC_API_KEY: "invented-orchestrator-key", UNLISTED_SETTING: "invented-unlisted-value" };
   const runArgs = async (args: string[], extras: NodeJS.ProcessEnv = {}, onSpawn?: (pid: number) => void) => {
     const child = spawn(process.execPath, ["--no-warnings", worker, ...args], { cwd: repo, env: { ...env, ...extras }, stdio: ["ignore", "pipe", "pipe"] });
@@ -167,8 +167,9 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   assert.equal(readRecord<Primer>(root, primerPath(spec.hash, domain))?.revision, 2);
 
   const pause = join(temp, "launched");
-  const busy = run(2, domain, "", { FAKE_LANE_PAUSE: pause });
-  for (let i = 0; i < 100 && !existsSync(pause); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  const releaseBusy = join(temp, "release-launched");
+  const busy = run(2, domain, "", { FAKE_LANE_PAUSE: pause, FAKE_LANE_RELEASE: releaseBusy });
+  for (let i = 0; i < 3000 && !existsSync(pause); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(existsSync(pause), "resumed worker started");
   const [collision, parallel, independent] = await Promise.all([
     run(3), run(4, domain, "FORCE-Lane-Slot: 2\nFORCE-Parallel-Reason: disjoint files"), run(5, "persistence"),
@@ -180,6 +181,7 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   assert.ok(!existsSync(join(repo, "3.out")), "contention cannot create a worker output");
   assert.equal(parallel.code, 0, parallel.detail);
   assert.equal(independent.code, 0, independent.detail);
+  writeFileSync(releaseBusy, "");
   const second = await busy;
   assert.equal(second.code, 0, second.detail);
   const resumed = taskRecords(root).find(row => row.task === "T2")!;
@@ -210,14 +212,14 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
   assert.match(readFileSync(join(repo, "8.out"), "utf8"), /"effort":"high"/);
   assert.equal(savePrimer(root, "b".repeat(64), domain, "New approval", null).revision, 1);
   for (const signal of ["SIGTERM", "SIGKILL", "parent exit"] as const) {
-    const ready = join(temp, "signal-" + signal);
+    const ready = join(temp, "signal-" + signal), resume = join(temp, "release-" + signal);
     const parent = signal === "parent exit" ? spawn("/bin/sleep", ["30"]) : null;
     const parentExit = parent ? once(parent, "exit") : null;
     let workerPid = 0;
     const attempt = runArgs([join(repo, "8.md"), join(repo, "8.out")],
-      { FAKE_LANE_PAUSE: ready, FAKE_LANE_PAUSE_MS: "2000", FORCE_LAUNCH_PID: parent?.pid?.toString() },
+      { FAKE_LANE_PAUSE: ready, FAKE_LANE_RELEASE: resume, FORCE_LAUNCH_PID: parent?.pid?.toString() },
       pid => { workerPid = pid; });
-    for (let i = 0; i < 200 && !existsSync(ready); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    for (let i = 0; i < 3000 && !existsSync(ready); i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.ok(existsSync(ready));
     if (parent) {
       parent.kill("SIGKILL");
@@ -228,6 +230,7 @@ test("worker launcher resumes a domain, locks concurrent work, and rotates faile
     if (signal === "SIGKILL") {
       const collision = await run(8);
       assert.match(collision.detail, /busy/, "the detached child still owns the task");
+      writeFileSync(resume, "");
     }
     const ended = await attempt;
     assert.equal(ended.code, signal === "SIGKILL" ? null : 130, ended.detail);

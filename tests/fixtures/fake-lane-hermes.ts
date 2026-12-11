@@ -1,4 +1,4 @@
-import { readFileSync, appendFileSync } from "node:fs";
+import { readFileSync, appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -21,7 +21,10 @@ appendFileSync(join(home, "logs", "agent.log"), "INFO [" + session + "] API call
   " provider=opencode-go in=44 out=10 cache=5/44 (11%) write=4\n");
 if (process.env.FAKE_LANE_PAUSE) {
   appendFileSync(process.env.FAKE_LANE_PAUSE, "ready\n");
-  await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_LANE_PAUSE_MS ?? 600)));
+  // Hold until the test releases this worker, so contention checks do not race the clock.
+  for (const deadline = Date.now() + 60_000; !existsSync(process.env.FAKE_LANE_RELEASE!) && Date.now() < deadline;) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
 }
 process.stdout.write(JSON.stringify({ resumed, prompt, effort: args[args.indexOf("--reasoning") + 1],
   tools: args[args.indexOf("-t") + 1], leaked: ["ANTHROPIC_API_KEY", "UNLISTED_SETTING", "FORCE_HOME_DIR"].filter(name => name in process.env) }) + "\nsession_id: " + session + "\n");
