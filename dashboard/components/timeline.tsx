@@ -123,7 +123,7 @@ export function Timeline(): React.ReactElement {
                 </div>
               );
             })}
-            {timeline.lanes.length === 0 && <p className="empty">No worker attempt is recorded for this run.</p>}
+            {timeline.lanes.length === 0 && <p className="empty">No worker attempt is recorded for this run. Checked and container runs have no workers.</p>}
             {playhead !== null && <div className="tl-playhead" style={{ left: LABEL + playhead }} aria-hidden="true" />}
           </div>
         </div>

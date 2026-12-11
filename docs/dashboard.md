@@ -19,6 +19,9 @@ Switch screens with the activity bar or `Alt+1` to `Alt+7`.
 
 ## Reading it correctly
 
+- Worker lanes, attempts and leases exist only for `unattended` runs. `checked`
+  runs have none, and `container` runs keep their state where this dashboard
+  does not read it.
 - Dependencies are declared between phases, not individual tasks. The
   orchestrator decides what to run; the graph shows the plan.
 - A worker exit code of 0 is shown as "unverified". Only a task the plan records

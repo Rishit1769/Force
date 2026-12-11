@@ -91,3 +91,13 @@ test("force modes explains every mode and reports the current settings", () => w
     assert.ok(out.includes(text), text);
   }
 }));
+
+test("the dashboard log redactor honours forwarded names from the configuration", () => withHome(home => {
+  writeFileSync(join(home, "config.json"), JSON.stringify({ env: { forward: ["FORCE_TEST_TARGET"] } }));
+  process.env.FORCE_TEST_TARGET = "invented-forwarded-target";
+  try {
+    assert.equal(logRedactor(home)("to invented-forwarded-target"), "to [REDACTED]");
+  } finally {
+    delete process.env.FORCE_TEST_TARGET;
+  }
+}));
