@@ -15,6 +15,25 @@ Orchestration infrastructure for autonomous coding agents. FORCE takes an approv
 | Complete runs with real Claude Code, Codex and Hermes agents | **Not repeated for this release** |
 | Container mode and its `provider` network policy | **Experimental** |
 
+## Execution workstation
+
+![Worker timeline with one lane per worker domain and the selected attempt's details](docs/images/workstation.png)
+
+![Task dependency graph grouped by plan phase](docs/images/dependency-graph.png)
+
+<details>
+<summary>More views: worker sessions, execution inspector, lock registry, plan explorer</summary>
+
+![Worker session table](docs/images/worker-sessions.png)
+![Execution inspector with attempt history and output](docs/images/execution-inspector.png)
+![Lock registry with stale-lock diagnostics](docs/images/lock-registry.png)
+![Project and plan explorer](docs/images/plan-explorer.png)
+
+</details>
+
+The screenshots show seeded data for a fictional project, not a live agent run.
+See [docs/dashboard.md](docs/dashboard.md).
+
 ## What it does
 
 - **Spec approval bound to a hash.** A human approves `dream_build.md` in a terminal; editing it revokes the approval.
@@ -24,7 +43,56 @@ Orchestration infrastructure for autonomous coding agents. FORCE takes an approv
 - **Independent verification.** The plan's checks are rerun in a fresh clone of the verified commit.
 - **Observability.** A read-only loopback [execution workstation](docs/dashboard.md): worker timeline, plan dependency graph, attempts, locks, logs, Git history and recorded token usage.
 
-See [docs/architecture.md](docs/architecture.md) and [docs/guarantees.md](docs/guarantees.md).
+## Architecture
+
+```mermaid
+flowchart TD
+    H[Human] -->|approves dream_build.md| CLI[force CLI]
+    CLI -->|preflight, reconcile, prompt| O[Orchestrator: Claude Code or Codex]
+    O -->|writes| P[(Implementation plan)]
+    O -->|brief| L[Per-run worker launcher]
+    L -->|lane + task lock| W[Worker: Hermes, OpenCode Go]
+    W -->|edits| R[(Git repository)]
+    O -->|reviews, commits| R
+    CLI -->|reruns checks in a fresh clone| R
+    CLI --> S[(~/.force state)]
+    L --> S
+    D[Loopback dashboard] -->|reads| S
+    D -->|reads| R
+```
+
+Everything runs on one machine as the invoking user. FORCE validates phase
+dependencies and rejects cycles; the orchestrator decides what to delegate and
+when; FORCE enforces exclusivity per lane and per task. More in
+[docs/architecture.md](docs/architecture.md) and [docs/guarantees.md](docs/guarantees.md).
+
+## Execution modes
+
+| Mode | Select with | Orchestrators | Workers | What limits the agent |
+|---|---|---|---|---|
+| `checked` (default) | nothing, or `--checked` | Claude Code | none | Claude Code's permission checks |
+| `unattended` | `--unattended` | Claude Code, Codex | Hermes | nothing: it acts as your user |
+| `container` (experimental) | `--container` | Claude Code, Codex | none | an unprivileged container around the run |
+
+Multi-agent execution needs `unattended`. Details are in
+[docs/execution.md](docs/execution.md).
+
+## Security limitations
+
+- No host mode is a sandbox. Unattended agents can read your credential files and
+  other repositories, change or delete files, and use the network.
+- Environment filtering limits what processes inherit. It does not stop them
+  reading files your user can read.
+- Container mode mounts the repository writable and leaves the network open
+  unless you restrict it. It is not a defence against a kernel or runtime escape.
+- Log redaction is by value and pattern, so transformed or partial secrets can
+  get through.
+- The dashboard has no authentication of its own. Keep it on loopback, or put it
+  behind a proxy that controls access.
+- The verification clone checks reproducibility. It is not a security boundary.
+
+Run unattended mode only with specifications and repositories you trust. Read
+[SECURITY.md](SECURITY.md) first; it also explains how to report a vulnerability.
 
 ## Supported integrations
 
