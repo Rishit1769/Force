@@ -6,3 +6,10 @@ dashboard/out/
 .DS_Store
 .pnpm-store/
 .pnpm-home/
+*.tsbuildinfo
+.dashboard-stub-*/
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
