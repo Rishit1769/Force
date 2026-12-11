@@ -37,7 +37,7 @@ import {
 import { BASE_CSP, DASHBOARD_REVISION, htmlPolicy, loadDashboardBuild, type DashboardBuild } from "./dashboardBuild.ts";
 import { readPlan } from "../core/plan.ts";
 import { workerMetrics } from "./workerMetrics.ts";
-import { executionView, lockView, logContent, logSources } from "./workstation.ts";
+import { executionView, networkView, lockView, logContent, logSources } from "./workstation.ts";
 import { buildActivity, type ProjectActivity } from "./activity.ts";
 import {
   activityKinds, blockerMetrics, concurrency, gitStats, hermesLogEntries, orchestratorRecords, planSummaries,
@@ -839,7 +839,7 @@ export function createServer(options: ApiOptions): Server {
         }, new Date().toISOString()));
         return;
       }
-      if (segments.length === 4 && (segments[3] === "execution" || segments[3] === "locks" || segments[3] === "logs")) {
+      if (segments.length === 4 && (segments[3] === "execution" || segments[3] === "locks" || segments[3] === "logs" || segments[3] === "network")) {
         const runId = url.searchParams.get("run");
         const run = runId === null ? undefined : reg!.getRun(runId);
         if (runId !== null && (!RUN_ID_RE.test(runId) || run?.projectId !== id)) {
@@ -855,6 +855,10 @@ export function createServer(options: ApiOptions): Server {
           return;
         }
         const selected = run ?? reg!.latestRun(id);
+        if (segments[3] === "network") {
+          reply(200, guarded("network", () => srcAvailable(networkView(ctx.forceHome, hermesHomeOf(ctx), project, selected), new Date().toISOString())));
+          return;
+        }
         const source = url.searchParams.get("source");
         if (source === null) {
           reply(200, guarded("logs", () => srcAvailable(logSources(ctx.forceHome, project, selected), new Date().toISOString())));

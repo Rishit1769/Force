@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,7 +49,7 @@ async function setup(t: { after: (fn: () => void | Promise<void>) => void }) {
     const response = await fetch(base + path, init);
     return { status: response.status, body: await response.text() };
   };
-  return { get, lanes, id };
+  return { get, lanes, id, root, home, repo };
 }
 
 test("execution view numbers attempts and maps each to its own output", async t => {
@@ -74,6 +75,58 @@ test("log reads are limited to listed project logs", async t => {
     assert.ok(!response.body.includes("outside secret"));
   }
 });
+
+test("network view counts untimed report reads and rejects another project's run", async t => {
+  const { get } = await setup(t);
+  assert.deepEqual(JSON.parse((await get("/network")).body).data, { run: null, tools: [], reads: {}, truncated: false, untimed: 0 });
+  assert.equal((await get("/network?run=r-20260101000000-abcdef")).status, 404);
+});
+
+const CLAUDE_EVENTS = (repo: string) => [
+  { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "cat docs/review/runs/a.out" } }] } },
+  { type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Read", input: { file_path: repo + "/docs/review/runs/a.out" } }] } },
+  { type: "assistant", message: { content: [{ type: "text", text: "docs/review/runs/a.out looks fine" }] } },
+];
+const CODEX_EVENTS = () => [
+  { type: "item.completed", item: { id: "i1", type: "command_execution", command: "/bin/zsh -lc 'tail -20 docs/review/runs/a.out'", exit_code: 0 } },
+  { type: "item.completed", item: { id: "i2", type: "agent_message", text: "reviewed" } },
+];
+
+for (const [orchestrator, events, expected] of [["claude", CLAUDE_EVENTS, 2], ["codex", CODEX_EVENTS, 1]] as const) {
+  test(`network view reads ${orchestrator} records without inventing times`, async t => {
+    const { get, id, root, home, repo, lanes } = await setup(t);
+    const run = "r-20260101000000-abcdef";
+    const eventsPath = join(root, "events.jsonl");
+    writeFileSync(eventsPath, events(repo).map(event => JSON.stringify(event)).join("\n") + "\n");
+    const reg = openRegistry(join(home, "force.db"));
+    reg.insertRun({ id: run, projectId: id, orchestrator, promptKind: "start", eventsPath });
+    reg.close();
+
+    mkdirSync(join(root, "hermes"), { recursive: true });
+    const db = new DatabaseSync(join(root, "hermes/state.db"));
+    db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, tool_calls TEXT, content TEXT, timestamp REAL)");
+    const insert = db.prepare("INSERT INTO messages (session_id, role, tool_calls, timestamp) VALUES ('s1', 'assistant', ?, ?)");
+    const call = (command: string) => JSON.stringify([{ type: "function", function: { name: "terminal", arguments: JSON.stringify({ command }) } }]);
+    const start = Date.parse("2026-01-01T00:10:00.000Z") / 1000;
+    insert.run(call("pytest -q"), start + 1);
+    insert.run(call("pytest api_key=zzzzzzzzzzzz"), start + 2);
+    insert.run(call("ruff check"), null);
+    insert.run(call("pytest before-this-attempt"), start - 600);
+    db.close();
+    recordTask(lanes, { id: "33333333-3333-4333-8333-333333333333", project: id, specHash: "a".repeat(64), run, task: "T2", domain: "core",
+      lane: "core", model: "m", brief: "docs/review/briefs/a.md", started: "2026-01-01T00:10:00.000Z", durationMs: 60_000, session: "s1", mode: "fresh",
+      rotation: null, exit: 0, verificationAtExit: "pending orchestrator review", contextBefore: null, contextAfter: null, first: null, usage: null,
+      prompt: { stableHash: "", stableBytes: 0, submittedHash: "", submittedBytes: 0, systemHash: null, systemBytes: null, toolsHash: null, toolsBytes: null } });
+
+    const { body } = await get("/network?run=" + run);
+    const data = JSON.parse(body).data;
+    assert.deepEqual(data.tools.map((tool: { at: string }) => tool.at), ["2026-01-01T00:10:01.000Z", "2026-01-01T00:10:02.000Z"]);
+    assert.equal(data.untimed, 1);
+    assert.deepEqual(data.reads, { "a.out": expected });
+    assert.ok(!body.includes("zzzzzzzzzzzz"), "tool text is redacted");
+    assert.ok(!body.includes("before-this-attempt"));
+  });
+}
 
 test("lock view reports ownership without exposing the lease token", async t => {
   const { get, lanes } = await setup(t);

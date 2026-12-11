@@ -2,6 +2,8 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
+import { HermesReader, orchestratorTrace } from "../core/activity.ts";
+import { tailLines } from "../core/collectors/logs.ts";
 import { lockHolder } from "../core/lock.ts";
 import { readPlan } from "../core/plan.ts";
 import type { Project, Registry, Run } from "../core/registry.ts";
@@ -97,6 +99,47 @@ export function executionView(home: string, reg: Registry, project: Project) {
     briefs: files(project.path, BRIEF_DIR, name => name.endsWith(".md")),
     outputs,
   };
+}
+
+const MAX_TRACED = 60;
+const TOOL_EVENTS = 40;
+
+/**
+ * Records behind the Command Network that the other views do not carry: timed
+ * worker tool calls, and how often the orchestrator opened each worker report.
+ * Orchestrator events are often untimed, so reads are counted, never placed in time.
+ */
+export function networkView(home: string, hermesHome: string, project: Project, run: Run | undefined) {
+  const tools: { attempt: string; at: string; kind: string; text: string; failed: boolean }[] = [];
+  // Keys come from agent-written paths, so they are collected in a Map.
+  const reads = new Map<string, number>();
+  let untimed = 0;
+  if (run === undefined) return { run: null, tools, reads: {}, truncated: false, untimed };
+
+  const attempts = taskRecords(laneRoot(home, project.id), MAX_ATTEMPTS)
+    .filter(row => row.project === project.id && row.run === run.id);
+  const traced = attempts.filter(row => row.session !== null).slice(0, MAX_TRACED);
+  const hermes = new HermesReader(hermesHome);
+  try {
+    for (const row of traced) {
+      const until = row.durationMs === null ? undefined : new Date(Date.parse(row.started) + row.durationMs + 1000).toISOString();
+      // A resumed session holds earlier tasks too, so the attempt's own window bounds it.
+      for (const action of hermes.trace(row.session!, project.path, TOOL_EVENTS, row.started, until).actions) {
+        if (action.at === null) untimed++;
+        else tools.push({ attempt: row.id, at: action.at, kind: action.kind, text: action.text, failed: action.status === "failed" });
+      }
+    }
+  } finally { hermes.close(); }
+
+  for (const action of orchestratorTrace(tailLines(run.eventsPath, 2 * 1024 * 1024), project.path).actions) {
+    if (action.launchedBrief !== undefined || (action.kind !== "reviewing" && action.kind !== "inspecting")) continue;
+    for (const file of action.files) {
+      if (!file.startsWith(OUTPUT_DIR + "/")) continue;
+      const name = basename(file);
+      reads.set(name, (reads.get(name) ?? 0) + 1);
+    }
+  }
+  return { run: run.id, tools, reads: Object.fromEntries(reads), truncated: traced.length === MAX_TRACED, untimed };
 }
 
 export function lockView(home: string, reg: Registry, project: Project) {
