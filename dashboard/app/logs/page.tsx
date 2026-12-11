@@ -1,224 +1,109 @@
 "use client";
-import { LogsInsights } from "@/components/insights";
-import { SquareTerminal as PageIcon } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { LogView } from "@/components/log-view";
+import { useStore } from "@/components/store";
+import { Copy, Empty, PaneHead } from "@/components/ui";
+import { useResource } from "@/lib/api";
+import { parseLogLine, type LogLine } from "@/lib/model";
+import type { LogContent, LogSource } from "@/lib/types";
 
-import Link from "next/link";
-import { orUnavailable, setQueryParam, useApi, useQueryParam } from "@/lib/api";
-import { useStreamContext, useStreamFilter } from "@/components/stream-provider";
-import { PageHeader, Stack } from "@/components/page";
-import { Mono, Panel, Source, SourceMeta, SrcGate, Time } from "@/components/source";
-import { StateBadge, ExitBadge } from "@/components/state";
-import { ProjectPicker, Select } from "@/components/project-picker";
-import { LogPane } from "@/components/log-pane";
-import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Table, TBody, TD, TH, THead, TR, TableWrap } from "@/components/ui/table";
-import { duration, splitLines } from "@/lib/format";
-import type { ProjectDetail, RunDetail, Src } from "@/lib/types";
+const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour12: false });
 
-const SOURCES = [
-  { value: "events", label: "events.jsonl" },
-  { value: "stderr", label: "stderr.log" },
-  { value: "live", label: "live (SSE tick)" },
-];
+export default function Page(): React.ReactElement {
+  const { project, runId, execution, selection, select, prefs, setPrefs } = useStore();
+  const base = project && `/api/projects/${project.id}/logs${runId ? "?run=" + runId : ""}`;
+  const listing = useResource<{ run: string | null; sources: LogSource[] }>(base, 5000);
+  const sources = listing.data?.sources ?? [];
+  const [choice, setChoice] = useState<string | null>(null);
+  const source = sources.find(s => s.id === choice) ?? sources[0];
 
-function RunPicker({ projectId, runId }: { projectId: string; runId: string | null }): React.ReactElement {
-  const detail = useApi<Src<ProjectDetail>>(`/api/projects/${encodeURIComponent(projectId)}`, 10_000);
-  const runs = detail.data !== null && detail.data.available ? detail.data.data.runs : [];
+  const content = useResource<LogContent>(base && source
+    ? base + (runId ? "&" : "?") + "source=" + encodeURIComponent(source.id) : null, 3000);
 
-  return (
-    <Source
-      title="Run"
-      description={`project ${projectId} · pick a run to tail`}
-      source={orUnavailable(detail)}
-      isEmpty={(data) => data.runs.length === 0}
-      empty="No orchestrator runs recorded for this project yet, so there is no log to tail."
-      bodyClassName="p-0"
-    >
-      {(data) => (
-        <TableWrap>
-          <Table>
-            <THead>
-              <TR>
-                <TH>Run</TH>
-                <TH>Orchestrator</TH>
-                <TH>Started</TH>
-                <TH className="text-right">Duration</TH>
-                <TH>Exit</TH>
-                <TH>State</TH>
-                <TH className="text-right">Tail</TH>
-              </TR>
-            </THead>
-            <TBody>
-              {data.runs.map((run) => (
-                <TR key={run.id} className={run.id === runId ? "bg-accent/10" : undefined}>
-                  <TD>
-                    <Mono>{run.id}</Mono>
-                  </TD>
-                  <TD>
-                    <Badge tone="neutral">{run.orchestrator}</Badge>
-                  </TD>
-                  <TD>
-                    <Time value={run.startedAt} />
-                  </TD>
-                  <TD className="dash-numeric text-right">{duration(run.startedAt, run.endedAt)}</TD>
-                  <TD>
-                    <ExitBadge code={run.exitCode} />
-                  </TD>
-                  <TD>
-                    <StateBadge state={run.endState ?? (run.endedAt === null ? "running" : null)} />
-                  </TD>
-                  <TD className="text-right">
-                    <Link
-                      href={`/logs?project=${encodeURIComponent(projectId)}&run=${encodeURIComponent(run.id)}&source=events`}
-                      aria-label={`Tail logs for run ${run.id}`}
-                      className={buttonVariants({ size: "sm", variant: "ghost" })}
-                    >
-                      open
-                    </Link>
-                  </TD>
-                </TR>
-              ))}
-            </TBody>
-          </Table>
-        </TableWrap>
-      )}
-    </Source>
-  );
-}
+  const [query, setQuery] = useState("");
+  const [type, setType] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [paused, setPaused] = useState<LogLine[] | null>(null);
+  const [anchor, setAnchor] = useState<[number, number] | null>(null);
+  const live = useMemo(() => (content.data?.lines ?? []).map(parseLogLine), [content.data]);
+  // Pausing keeps the lines on screen even while the file keeps growing.
+  const all = paused ?? live;
+  useEffect(() => { setPaused(null); setAnchor(null); setType(""); }, [source?.id, project?.id, runId]);
 
-function LogView({ runId, source }: { runId: string; source: string }): React.ReactElement {
-  const state = useApi<Src<RunDetail>>(`/api/runs/${encodeURIComponent(runId)}`, 2000);
-  const src = orUnavailable(state);
-  const events = useApi<Src<{ runId: string; after: number; lines: string[]; total: number; next: number }>>(
-    `/api/runs/${encodeURIComponent(runId)}/events`,
-    5000,
-  );
-  const { state: stream } = useStreamContext();
-  const liveLines =
-    stream.snapshot === null ? null : (stream.snapshot.latestEvents.find((entry) => entry.runId === runId)?.lines ?? null);
+  const types = useMemo(() => [...new Set(all.flatMap(l => l.type ?? []))].sort(), [all]);
+  const timed = all.some(l => l.at !== null);
+  const lines = useMemo(() => {
+    const needle = query.toLowerCase();
+    return all.filter(l => (type === "" || l.type === type) &&
+      (!timed || from === "" || (l.at !== null && clock(l.at) >= from)) &&
+      (!timed || to === "" || (l.at !== null && clock(l.at).slice(0, to.length) <= to)) &&
+      (needle === "" || l.raw.toLowerCase().includes(needle)));
+  }, [all, query, type, from, to, timed]);
 
-  return (
-    <Stack>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <SourceMeta at={src !== null && src.available ? src.at : null} stale={src !== null && src.available ? src.stale : undefined} />
-          <Select
-            label="Source"
-            value={source}
-            options={SOURCES}
-            onChange={(value) => setQueryParam("source", value)}
-          />
-          {events.data !== null && events.data.available ? (
-            <Badge tone="neutral">{events.data.data.total} event lines</Badge>
-          ) : null}
-        </div>
-        <Button size="sm" variant="outline" onClick={state.refresh} aria-label="Refresh logs now">
-          refresh
-        </Button>
-      </div>
-
-      <SrcGate source={src}>
-        {(detail) => {
-          if (source === "live") {
-            return (
-              <Panel
-                title="Live tail"
-                description="event: tick from /api/stream · newest 20 lines, redacted server-side"
-                at={stream.lastTickAt}
-                isEmpty={liveLines === null || liveLines.length === 0}
-                empty={
-                  stream.snapshot === null
-                    ? "No snapshot received from /api/stream yet."
-                    : "This run is not in the live snapshot (not open, or outside the newest 10 open runs)."
-                }
-              >
-                <LogPane lines={liveLines ?? []} maxHeight="32rem" />
-              </Panel>
-            );
-          }
-          const blob = source === "stderr" ? detail.logs.available ? detail.logs.data.stderr : null : detail.logs.available ? detail.logs.data.events : null;
-          const lines = splitLines(blob);
-          return (
-            <Panel
-              title={source === "stderr" ? "stderr.log" : "events.jsonl"}
-              description={`run ${detail.run.id} · ${detail.run.projectId} · polled every 2 s`}
-              at={src !== null && src.available ? src.at : null}
-              stale={src !== null && src.available ? src.stale : undefined}
-              isEmpty={lines.length === 0}
-              empty={
-                detail.logs.available
-                  ? `${source === "stderr" ? "stderr.log" : "events.jsonl"} is empty or missing for this run.`
-                  : "No log files written for this run."
-              }
-            >
-              <LogPane lines={lines} maxHeight="32rem" />
-            </Panel>
-          );
-        }}
-      </SrcGate>
-
-      <Panel
-        title="Event tail via API"
-        description="GET /api/runs/:id/events · 500 lines per page from the server's tail"
-        at={events.data !== null && events.data.available ? events.data.at : null}
-        stale={events.data !== null && events.data.available ? events.data.stale : undefined}
-        isEmpty={events.data === null || !events.data.available || events.data.data.lines.length === 0}
-        empty={
-          events.data === null
-            ? "Reading…"
-            : !events.data.available
-              ? `Unavailable: ${events.data.reason}`
-              : "The run's events file has no lines."
-        }
-      >
-        <LogPane lines={events.data !== null && events.data.available ? events.data.data.lines : []} maxHeight="24rem" />
-      </Panel>
-    </Stack>
-  );
-}
-
-export default function LogsPage(): React.ReactElement {
-  const projectId = useQueryParam("project");
-  const runId = useQueryParam("run");
-  const sourceParam = useQueryParam("source");
-  const source = sourceParam !== null && SOURCES.some((item) => item.value === sourceParam) ? sourceParam : "events";
-  useStreamFilter(projectId);
+  /** Worker output files are named after the brief, which ties them to a task and session. */
+  const attemptFor = (id: string) => execution?.attempts.find(a => id === "output:" + a.output);
+  const copyText = (anchor ? lines.filter(l => l.n >= anchor[0] && l.n <= anchor[1]) : lines).map(l => l.raw).join("\n");
+  const outputs = sources.filter(s => s.kind === "output");
 
   return (
     <>
-      <PageHeader
-        icon={PageIcon}
-        title="Logs"
-        subtitle="Search structured logs and follow live run output"
-        actions={
-          runId === null ? null : (
-            <Button size="sm" variant="ghost" onClick={() => setQueryParam("run", null)}>
-              back to runs
-            </Button>
-          )
-        }
-      />
-      <div className="mb-6"><LogsInsights /></div>
-      <Stack>
-        <ProjectPicker param="project" value={projectId} placeholder="Select a project…" label="Project" onChange={(id) => {
-          setQueryParam("project", id);
-          setQueryParam("run", null);
-        }} />
-
-        {projectId === null ? (
-          <Panel title="Live logs" description="select a project to list its runs">
-            <p className="text-xs text-muted">
-              Pick a project above. Logs are read from the run&apos;s <Mono>events.jsonl</Mono> and{" "}
-              <Mono>stderr.log</Mono>, plus the <Mono>event: tick</Mono> stream for open runs.
-            </p>
-          </Panel>
-        ) : runId === null ? (
-          <RunPicker projectId={projectId} runId={null} />
-        ) : (
-          <LogView runId={runId} source={source} />
-        )}
-      </Stack>
+      <PaneHead title="LOGS" meta={source ? source.label : undefined}>
+        <input type="search" placeholder="Search" aria-label="Search log" value={query} onChange={e => setQuery(e.target.value)} />
+        <select className="field" aria-label="Task or worker session" value={source?.kind === "output" ? source.id : ""}
+          onChange={e => setChoice(e.target.value || null)}>
+          <option value="">Orchestrator</option>
+          {outputs.map(s => {
+            const a = attemptFor(s.id);
+            return <option key={s.id} value={s.id}>{a ? `${a.task} #${a.number} · ${a.session ?? a.id.slice(0, 8)}` : s.label}</option>;
+          })}
+        </select>
+        <select className="field" aria-label="Event type" value={type} disabled={types.length === 0} onChange={e => setType(e.target.value)}
+          title={types.length === 0 ? "These lines carry no event type" : "Event type recorded in the line"}>
+          <option value="">All types</option>
+          {types.map(t => <option key={t}>{t}</option>)}
+        </select>
+        <input className="field" type="time" step="1" aria-label="From time" value={from} disabled={!timed} onChange={e => setFrom(e.target.value)} />
+        <input className="field" type="time" step="1" aria-label="To time" value={to} disabled={!timed} onChange={e => setTo(e.target.value)} />
+        <button type="button" className="button" aria-pressed={paused === null} onClick={() => setPaused(paused === null ? live : null)}>{paused === null ? "Following" : "Paused"}</button>
+        <button type="button" className="button" aria-pressed={prefs.wrap} onClick={() => setPrefs({ wrap: !prefs.wrap })}>Wrap</button>
+        <Copy text={copyText} label={anchor ? "Copy selection" : "Copy shown"} />
+      </PaneHead>
+      <div className="logs">
+        <nav className="streams" aria-label="Log streams">
+          {(["events", "stderr", "output"] as const).map(kind => {
+            const group = sources.filter(s => s.kind === kind);
+            return group.length === 0 ? null : (
+              <section key={kind}>
+                <h3 className="section-title">{kind === "output" ? "Worker output" : kind === "events" ? "Orchestrator" : "Diagnostics"}</h3>
+                {group.map(s => {
+                  const a = attemptFor(s.id);
+                  return (
+                    <button type="button" key={s.id} aria-current={s.id === source?.id} title={s.label} onClick={() => setChoice(s.id)}>
+                      <span className="name">{a ? `${a.task} #${a.number}` : s.label}</span><span className="dim">{s.size < 1024 ? s.size + " B" : Math.round(s.size / 1024) + " KB"}</span>
+                    </button>
+                  );
+                })}
+              </section>
+            );
+          })}
+        </nav>
+        <div className="output">
+          {content.data?.truncated && <p className="graph-note">Showing the last part of a {Math.round(content.data.size / 1024)} KB log. Line numbers count from the start of this part.</p>}
+          {content.error && <p className="banner">{content.error}</p>}
+          {!source ? <Empty>{listing.loading ? "Loading log list…" : "No log has been written for this project and run."}</Empty> : (
+            <LogView lines={lines} wrap={prefs.wrap} follow={paused === null} onUserScroll={() => setPaused(live)} range={anchor}
+              selected={selection?.kind === "line" && selection.source === source.label ? selection.n : null}
+              onSelect={(line, extend) => {
+                const first = selection?.kind === "line" && selection.source === source.label ? selection.n : null;
+                if (extend && first !== null) { setAnchor([Math.min(first, line.n), Math.max(first, line.n)]); return; }
+                setAnchor(null);
+                select({ kind: "line", source: source.label, ...line });
+                if (!prefs.inspectorOpen) setPrefs({ inspectorOpen: true });
+              }} />
+          )}
+        </div>
+      </div>
     </>
   );
 }
