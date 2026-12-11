@@ -198,3 +198,102 @@ input[type="search"], input[type="text"], .field { border: 1px solid var(--line)
 .pane-head select.field { max-width: 130px; }
 input[type="time"] { color-scheme: dark; width: 92px; }
 .pane-head .meta:empty { display: none; }
+
+/* Command network */
+.workstation[data-full="true"] { grid-template: "title" 34px "body" minmax(0, 1fr) "status" 22px / minmax(0, 1fr); }
+.workstation[data-full="true"] .activitybar { display: none; }
+.net-canvas { flex: 1; position: relative; overflow: hidden; min-height: 0; cursor: grab; touch-action: none; user-select: none;
+  background-image: radial-gradient(#303030 1px, transparent 1.3px); }
+.net-canvas:active { cursor: grabbing; }
+.net-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.net-edges { position: absolute; top: 0; left: 0; overflow: visible; }
+.net-packets { z-index: 2; }
+.net-edges g { --edge: var(--s); }
+.net-edge { fill: none; stroke: var(--edge); stroke-width: 1; }
+.net-edges g[data-status="waiting"] .net-edge { stroke: #4a4a4a; stroke-dasharray: 2 4; }
+.net-edges g[data-selected="true"] { --edge: var(--accent); }
+.net-edges g[data-selected="true"] .net-edge { stroke-width: 2; }
+.net-arrow { fill: var(--edge); }
+.net-hit { fill: none; stroke: transparent; stroke-width: 10; cursor: pointer; pointer-events: stroke; }
+.net-hit:focus-visible { stroke: rgba(232, 176, 74, .35); outline: none; }
+.net-relation { cursor: pointer; outline: none; }
+.net-inferred { fill: none; stroke: #8a8a8a; stroke-width: 1; stroke-dasharray: 5 4; }
+.net-relation:hover .net-inferred, .net-relation:focus-visible .net-inferred { stroke: var(--text); }
+.net-hit-tag { fill: var(--bg); stroke: #8a8a8a; stroke-dasharray: 3 3; }
+.net-relation text { fill: #b5b5b5; font: 10px var(--mono); }
+.net-packet { stroke: var(--c); stroke-width: 2; fill: var(--c); cursor: pointer; }
+circle.net-packet { fill: var(--bg); }
+[data-type="dispatch"] { --c: var(--accent); }
+[data-type="correction"] { --c: var(--recover); }
+[data-type="execution"] { --c: var(--run); }
+[data-type="report"] { --c: var(--done); }
+[data-type="failure"] { --c: var(--fail); }
+[data-type="check"] { --c: var(--dim); }
+
+.net-orch { position: absolute; top: -66px; display: block; text-align: left; background: var(--panel); border: 1px solid var(--accent); }
+.net-orch[aria-current="true"], .net-node[aria-current="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.net-orch-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; background: var(--recover-bg); border-bottom: 1px solid var(--accent); }
+.net-orch-head span { color: var(--accent); font: 10px var(--mono); }
+.net-orch-body { display: grid; padding: 6px 10px; font: 11px/1.75 var(--mono); }
+.net-orch-body > span { display: flex; justify-content: space-between; gap: 8px; overflow: hidden; white-space: nowrap; }
+.net-orch-body i { color: var(--dim); font-style: normal; }
+.net-node { position: absolute; background: var(--panel); border: 1px solid var(--s); border-top-width: 3px; }
+.net-node[data-status="failed"] { border-top-width: 6px; }
+.net-node[data-status="waiting"], .net-node[data-status="interrupted"], .net-node[data-status="unverified"] { border-style: dashed; }
+.net-node[data-dim="true"] { opacity: .22; }
+.net-port { position: absolute; top: 33px; width: 7px; height: 7px; background: var(--bg); border: 1px solid var(--s); }
+.net-port[data-side="1"] { left: -4px; }
+.net-port[data-side="-1"] { right: -4px; }
+.net-body { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; padding: 4px 9px 6px; text-align: left; font: 11px/1.5 var(--mono); }
+.net-body > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-name { font-weight: 500; padding-right: 24px; }
+.net-task { font-family: var(--ui); }
+.net-sub { color: var(--dim); font-size: 10px; }
+.net-foot { display: flex; justify-content: space-between; gap: 6px; font-size: 10px; }
+.net-foot > span { white-space: nowrap; }
+.net-foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.net-foot > span:last-child { flex: none; }
+.net-expand { position: absolute; top: 4px; right: 5px; width: 20px; height: 18px; border: 1px solid var(--line); background: var(--raised); font: 11px/1 var(--mono); }
+.net-more { border-top: 1px solid var(--line); background: var(--bg); padding: 5px 9px; font: 10px/1.7 var(--mono); }
+.net-more div { display: flex; justify-content: space-between; gap: 8px; height: 17px; white-space: nowrap; }
+.net-more div span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.net-more p { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-zoom { position: absolute; left: 10px; bottom: 10px; display: flex; align-items: center; background: var(--panel); border: 1px solid var(--line); font: 11px/24px var(--mono); }
+.net-zoom button { width: 26px; height: 24px; }
+.net-zoom span { width: 46px; text-align: center; border-inline: 1px solid var(--line); }
+.net-mini { position: absolute; right: 10px; bottom: 10px; width: 150px; height: 96px; background: var(--panel); border: 1px solid var(--line); }
+.net-mini rect { fill: var(--s); }
+.net-mini .net-mini-orch { fill: var(--accent); }
+.net-mini .net-mini-view { fill: none; stroke: var(--text); stroke-width: 1; vector-effect: non-scaling-stroke; }
+
+.net-playback { flex: none; display: flex; height: 74px; background: var(--panel); border-top: 1px solid var(--line); }
+.net-controls { flex: none; width: 230px; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 0 12px; border-right: 1px solid var(--line); white-space: nowrap; }
+.net-controls div { display: flex; align-items: center; gap: 4px; }
+.net-play { min-width: 62px; border-color: var(--accent); color: var(--accent); }
+.net-scrub { flex: 1; position: relative; margin: 0 14px; min-width: 0; }
+.net-bar { position: absolute; height: 3px; background: var(--s); }
+.net-bar[data-status="waiting"] { background: var(--line); }
+.net-head { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+.net-scrub input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; }
+.net-scrub:focus-within { outline: 1px solid var(--accent); }
+.net-ends { position: absolute; left: 0; right: 0; bottom: 3px; display: flex; justify-content: space-between; font: 10px var(--mono); color: var(--dim); pointer-events: none; }
+
+.net-filter, .net-legend { display: flex; align-items: center; gap: 8px; width: 100%; padding: 3px 12px; font: 11px/1.7 var(--mono); text-align: left; }
+.net-filter span { flex: 1; }
+.net-filter em { color: var(--dim); font-style: normal; }
+.net-filter[aria-pressed="false"] { opacity: .5; text-decoration: line-through; }
+.net-filter i[data-status], .net-filter i[data-type] { width: 8px; height: 8px; background: var(--s, var(--c)); }
+.net-filter i[data-status="waiting"], .net-filter i[data-status="unverified"] { background: transparent; border: 1px dashed var(--s); }
+.net-solid, .net-dashed { width: 22px; border-top: 1px solid var(--dim); }
+.net-dashed { border-top-style: dashed; }
+.net-tab { padding: 6px 10px; font-weight: 500; border-bottom: 2px solid var(--accent); }
+.net-row { display: grid; grid-template-columns: 62px 124px minmax(0, 190px) minmax(0, 1fr) auto; gap: 10px; width: 100%; padding: 0 12px; text-align: left; line-height: 19px; white-space: nowrap; }
+.net-row span { overflow: hidden; text-overflow: ellipsis; }
+.net-row i { color: var(--c); font-style: normal; }
+.net-row em { color: var(--dim); font-style: normal; font-size: 10px; }
+.net-row[aria-current="true"] { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
+.net-row:hover { background: var(--panel); }
+.net-line { justify-content: flex-start; gap: 8px; text-align: left; }
+.net-line span:first-child { flex: none; white-space: nowrap; }
+.net-line span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-note { margin: 10px 12px; padding: 8px; border: 1px dashed #555; color: var(--dim); font-size: 11px; }

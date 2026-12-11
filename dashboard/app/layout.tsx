@@ -7,6 +7,7 @@ import "@fontsource/jetbrains-mono/latin-500.css";
 import "./globals.css";
 import { Shell } from "@/components/shell";
 import { StoreProvider } from "@/components/store";
+import { NetworkProvider } from "@/components/network-state";
 
 export const metadata: Metadata = { title: "FORCE", description: "Read-only FORCE execution workstation." };
 export const viewport: Viewport = { themeColor: "#151515", width: "device-width", initialScale: 1 };
@@ -15,7 +16,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }):
   return (
     <html lang="en">
       <body>
-        <StoreProvider><Shell>{children}</Shell></StoreProvider>
+        <StoreProvider><NetworkProvider><Shell>{children}</Shell></NetworkProvider></StoreProvider>
       </body>
     </html>
   );
