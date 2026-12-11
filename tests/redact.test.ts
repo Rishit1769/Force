@@ -75,3 +75,11 @@ test("redactJson deep-maps strings", () => {
     z: null,
   });
 });
+
+test("a task lock name is not mistaken for an sk- secret key", () => {
+  const redact = buildRedactor([]);
+  assert.equal(redact("task-9f86d081884c7d659a2f lease"), "task-9f86d081884c7d659a2f lease");
+  for (const text of ["sk-abcdefghijklmnop1234", "KEY_sk-abcdefghijklmnop1234", "\"sk-abcdefghijklmnop1234\""]) {
+    assert.ok(!redact(text).includes("abcdefghijklmnop"), text);
+  }
+});

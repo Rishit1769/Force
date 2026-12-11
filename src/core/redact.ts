@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 const REDACTED = "[REDACTED]";
 
 const TOKEN_PATTERNS: RegExp[] = [
-  /sk-[A-Za-z0-9_-]{16,}/g,
+  // Not inside a word: "task-<id>" lock names must stay readable.
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}/g,
   /ghp_[A-Za-z0-9]{20,}/g,
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /xox[abpr]-[A-Za-z0-9-]{10,}/g,
