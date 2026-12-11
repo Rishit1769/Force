@@ -152,3 +152,27 @@ input[type="search"], input[type="text"], .field { border: 1px solid var(--line)
 .facts div { min-width: 0; }
 .facts dt { color: var(--dim); }
 .facts dd { font: 11px/1.6 var(--mono); overflow-wrap: anywhere; }
+
+.graph { flex: 1; position: relative; overflow: hidden; min-height: 0; cursor: grab; touch-action: none; }
+.graph:active { cursor: grabbing; }
+.graph-canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.graph-canvas svg { position: absolute; inset: 0; }
+.edge { fill: none; stroke: #4a4a4a; stroke-width: 1; stroke-dasharray: 4 4; }
+.edge[data-satisfied="true"] { stroke: var(--done); stroke-dasharray: none; }
+.edge[data-related="true"] { stroke: var(--accent); stroke-width: 2; }
+.stage { position: absolute; top: 6px; color: var(--dim); font: 10.5px var(--mono); text-transform: uppercase; }
+.phase { position: absolute; border: 1px solid var(--line); background: var(--panel); }
+.phase[data-dim="true"] { opacity: .4; }
+.phase[data-current="true"] { border-color: var(--accent); }
+.phase header { display: grid; grid-template-columns: minmax(0, 1fr); height: 40px; padding: 4px 10px; font: 11px/1.45 var(--mono); }
+.phase header b, .phase header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.phase header span { color: var(--dim); font-weight: 400; font-size: 10px; }
+.task-card { display: grid; grid-template-columns: minmax(0, 1fr); width: calc(100% - 16px); height: 42px; margin: 0 8px 6px; padding: 3px 8px; border: 1px solid var(--s); background: var(--sb); text-align: left; font: 11px/1.5 var(--mono); }
+.task-card > span:first-child { display: flex; justify-content: space-between; }
+.task-card b { font-weight: 500; }
+.task-card em { color: var(--s); font-style: normal; font-size: 10px; }
+.task-card .desc { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-card[data-status="interrupted"], .task-card[data-status="unverified"] { border-style: dashed; }
+.task-card[data-status="waiting"] { border-color: var(--line); }
+.task-card[aria-current="true"] { outline: 2px solid var(--accent); }
+.graph-note { flex: none; padding: 4px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 11px; }
