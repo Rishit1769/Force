@@ -8,7 +8,7 @@ import type { Project, Registry, Run } from "../core/registry.ts";
 import { readTailInside, resolveInside } from "../core/safefs.ts";
 import { readSpec } from "../core/spec.ts";
 import { laneRoot, taskRecords, workerBlock, type WorkerBlock } from "../core/workerLanes.ts";
-import { projectWorkerLocks, workerLockDetails } from "../core/workerLock.ts";
+import { recoverWorkerLocks, legacyLockNames, workerLockDetails } from "../core/workerLock.ts";
 import { liveWorkers } from "../core/workers.ts";
 
 const OUTPUT_DIR = "docs/review/runs";
@@ -101,15 +101,13 @@ export function executionView(home: string, reg: Registry, project: Project) {
 
 export function lockView(home: string, reg: Registry, project: Project) {
   const root = laneRoot(home, project.id);
-  const inspections = projectWorkerLocks(root);
+  // Current leases are probed once, below; only legacy entries need inspection.
+  const inspections = recoverWorkerLocks(root, legacyLockNames(root), false, false, "");
   const { leases, recoveries } = workerLockDetails(root);
   const run = lockHolder(reg, project.id);
   return {
     run: run === undefined || run === null ? null : { pid: run.pid, runId: run.runId, orchestrator: run.orchestrator, acquiredAt: run.acquiredAt },
-    leases: leases.map(lease => {
-      const found = inspections.find(item => item.name === lease.name && item.source === "current");
-      return { ...lease, reason: found?.reason ?? null, eligibility: found?.eligibility ?? null };
-    }),
+    leases,
     legacy: inspections.filter(item => item.source === "legacy")
       .map(item => ({ name: item.name, reason: item.reason, eligibility: item.eligibility })),
     recoveries,
