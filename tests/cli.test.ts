@@ -20,10 +20,13 @@ Commands:
   status      Show project state
   recover-worker  Inspect or recover named worker locks (dry-run by default)
   dashboard   Open the local dashboard (http://127.0.0.1:4777)
+  container   'container build' creates the image for container mode (experimental)
 
 Run options (claude, codex):
   --checked      Claude Code permission checks, no workers (default; not for codex)
   --unattended   Bypass permission checks on this host and delegate to workers
+  --container    Run in an unprivileged container, no workers (experimental;
+                 also accepted by init and status)
   --fresh        Start a new agent session
   --yes          Continue when the worker quota is nearly used up
 
@@ -47,6 +50,7 @@ const COMMANDS = [
   "status",
   "recover-worker",
   "dashboard",
+  "container",
 ] as const;
 
 test("no arguments prints help and exits 0", () => {
@@ -74,7 +78,7 @@ for (const flag of ["version", "--version", "-v"]) {
   });
 }
 
-test("help lists exactly the 8 commands", () => {
+test("help lists exactly the 9 commands", () => {
   const r = run(["help"]);
   const listed = r.stdout
     .split("Run options")[0]
