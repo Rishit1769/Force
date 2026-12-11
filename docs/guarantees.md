@@ -25,11 +25,11 @@ against a malicious or malfunctioning agent, which runs with your permissions.
 - It has no authentication of its own.
 
 ## Known limitations
-- No filesystem, network or credential isolation. Agents inherit your environment.
-- The orchestrator prompt refers to `~/ds-lab/WORKFLOW.md`, which this repository
-  does not ship. `force init` also mentions a template under `~/ds-lab/`.
+- No isolation on the host. Environment filtering does not restrict files or network.
+- Checked mode is Claude Code only and has no workers.
+- Container mode is experimental, has no workers and does not restrict egress by default.
 - Orchestrator models are fixed in code; workers support only Hermes with OpenCode Go.
-- Developed on macOS. Linux has partial code paths and is untested.
+- Developed on macOS. The test suite passes on Linux; no live agent run has been done there.
+- `npm install -g` does not work, because Node will not strip types under `node_modules`.
 - Claude Code does not report the applied effort level.
 - Redaction covers known secrets and patterns, not every possible secret.
-- `force help` still describes workers as running "via ds".

@@ -3,9 +3,9 @@
 Orchestration infrastructure for autonomous coding agents. FORCE takes an approved specification, runs Claude Code or Codex headless as the orchestrator, has them delegate implementation to worker agents, and records completion only after its own checks pass against a committed revision. A local read-only dashboard shows what every agent is doing.
 
 > [!WARNING]
-> **FORCE does not sandbox or isolate agents.** Orchestrators run unattended with permission checks bypassed, and they and their workers act as your user, with access to your files, credentials and network. Run it only on a machine and repositories where you accept that. See [SECURITY.md](SECURITY.md).
+> **FORCE does not sandbox agents on your machine.** By default Claude Code keeps its permission checks and FORCE starts no workers. The full multi-agent workflow needs `--unattended`, which bypasses those checks: agents then act as your user, with access to your files, credentials and network. See [SECURITY.md](SECURITY.md) and [execution modes](docs/execution.md).
 
-**Status:** early release (0.1.0), developed and tested on macOS. Not production-hardened.
+**Status:** alpha (0.1.0-alpha.1), developed on macOS. Not production-hardened.
 
 ## What it does
 
@@ -30,7 +30,7 @@ No other worker provider is supported. Each integration needs its own installati
 
 ## Requirements
 
-- macOS (Linux is untested)
+- macOS (on Linux the test suite passes, but no live agent run has been done)
 - Node.js 22.18 or newer
 - pnpm, Git, and Corepack (for the dashboard's pinned pnpm)
 - `claude` or `codex`, plus `hermes` configured for OpenCode Go, on `PATH`
@@ -46,24 +46,25 @@ mkdir -p ~/.local/bin && ln -sf "$PWD/bin/force" ~/.local/bin/force   # ~/.local
 force --version
 ```
 
-The CLI has no runtime dependencies; Node runs the TypeScript directly.
+The CLI has no runtime dependencies; Node runs the TypeScript directly. Because Node does not do that inside `node_modules`, install from a clone or an extracted release archive; `npm install -g` is not supported.
 
 ## Quick start
 
 In a Git repository whose root holds a `dream_build.md` specification:
 
 ```bash
-printf '# My project\n\n**Status:** DRAFT\n\nDescribe what to build and how to check it.\n' > dream_build.md
+cp /path/to/Force/workflow/dream_build.template.md dream_build.md
 force init          # registers the repository; nothing runs yet
 # Finish the spec, set "**Status:** APPROVED", commit it, then in a real terminal:
 force init          # type APPROVE
 force claude.md     # or: force agents.md
 force status
 force dashboard     # http://127.0.0.1:4777
-force claude        # or: force codex  (unattended; spends provider quota)
+force claude        # checked mode, no workers
+force claude --unattended   # or: force codex --unattended  (full workflow)
 ```
 
-> The orchestrator prompt currently also refers to a `~/ds-lab/WORKFLOW.md` file that is not part of this repository. Making that workflow portable is planned; see [Known limitations](docs/guarantees.md#known-limitations).
+Both commands spend provider quota. To keep unattended mode as your default, and to use your own workflow file, see [execution modes, environment and workflow](docs/execution.md).
 
 ## Commands
 
@@ -71,7 +72,8 @@ force claude        # or: force codex  (unattended; spends provider quota)
 |---|---|
 | `force init` | Register the repository, scan it, record the spec hash, and take approval. Idempotent. |
 | `force claude.md` / `force agents.md` | Write the FORCE-managed section of `CLAUDE.md` / `AGENTS.md`, preserving other content. |
-| `force claude` / `force codex` | Preflight, reconcile, and run the orchestrator. `--fresh` starts a new session; `--yes` continues past the quota warning. |
+| `force claude` / `force codex` | Preflight, reconcile, and run the orchestrator. `--checked`, `--unattended` or `--container` picks the mode; `--fresh` starts a new session; `--yes` continues past the quota warning. |
+| `force container build` | Build the image for container mode (experimental). |
 | `force status [--json]` | Show project state. |
 | `force recover-worker` | Inspect or recover worker locks (dry run unless `--apply`). |
 | `force dashboard [--port N]` | Serve the read-only dashboard on loopback. |
@@ -85,6 +87,11 @@ State lives in `~/.force/`.
 | `FORCE_HOME` | Use a different state directory. |
 | `DS_REASONING` | Worker reasoning effort for one run, e.g. `DS_REASONING=medium force claude`. |
 | `HERMES_HOME` | Use a different Hermes installation directory. |
+| `FORCE_EXECUTION_MODE` | `checked`, `unattended` or `container`. |
+| `FORCE_WORKFLOW` | Absolute path of the workflow file to follow. |
+| `FORCE_ENV_FORWARD` | Extra environment variables to pass to agents, comma separated. |
+| `~/.force/config.json` | Default mode, forwarded variables, worker web tools, container limits. |
+| `~/.force/workflow.md` | Your workflow file, used instead of the bundled one. |
 | `~/.force/dashboard-trusted-hosts` | Extra dashboard hostnames, one per line (see below). |
 
 Example trusted-hosts file:

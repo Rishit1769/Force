@@ -73,7 +73,7 @@ for (const flag of ["version", "--version", "-v"]) {
   test(`force ${flag} prints the version and exits 0`, () => {
     const r = run([flag]);
     assert.equal(r.status, 0);
-    assert.equal(r.stdout, "force 0.1.0\n");
+    assert.equal(r.stdout, "force 0.1.0-alpha.1\n");
     assert.equal(r.stderr, "");
   });
 }

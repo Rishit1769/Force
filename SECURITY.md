@@ -2,19 +2,40 @@
 
 ## Execution model
 
-FORCE provides **no sandbox and no isolation**.
+FORCE runs coding agents. Its default narrows what they can do without your
+consent; none of its host modes isolates them.
 
-- Claude Code is launched with `--permission-mode bypassPermissions`.
-- Codex is launched with `-s danger-full-access` and approval policy `never`.
-- Workers run through Hermes with terminal, file, code execution, web and
-  browser toolsets.
-- All of them run as your user and inherit your environment variables.
+| Mode | What limits the agent |
+|---|---|
+| `checked` (default, Claude Code only) | Claude Code's permission checks; workers disabled |
+| `unattended` (opt-in) | nothing |
+| `container` (opt-in, experimental) | an unprivileged container around the whole run |
 
-An agent can therefore read your SSH keys, cloud credentials and other
-repositories, change or delete files, and make network requests. Rules in the
-prompt are instructions, not enforcement. Only run FORCE on specifications and
-repositories you trust, preferably on a machine or account without sensitive
-credentials.
+In unattended mode Claude Code is launched with `bypassPermissions`, Codex with
+`danger-full-access`, and Hermes workers have terminal, file and code execution
+tools. All of them run as your user. They can read SSH keys, credential files,
+`~/.hermes/.env` and other repositories, change or delete files, edit FORCE's own
+approvals and configuration, and use the network. Rules in the prompt are
+instructions, not enforcement.
+
+## What environment filtering does and does not do
+
+FORCE passes each process an allowlisted environment. That stops casual
+inheritance of unrelated tokens. It is **not** filesystem or network isolation:
+a process running as your user can still read the files where credentials are
+stored, and in some cases inspect other processes' environments.
+
+## Residual exposure by mode
+
+- **Checked:** your own Claude Code allow rules apply and may be broad. Git hooks
+  run on commit. Verification commands run as you after you confirm each one.
+- **Unattended:** everything your user can reach.
+- **Container:** the mounted repository and state directory, the credentials
+  passed in, and the network. See
+  [docs/execution.md](docs/execution.md#container-mode-experimental).
+
+Run unattended mode only with specifications and repositories you trust,
+preferably on a machine or account without sensitive credentials.
 
 ## Dashboard
 

@@ -1,6 +1,6 @@
 {
   "name": "force",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -17,5 +17,28 @@
   "devDependencies": {
     "@types/node": "22.13.0",
     "typescript": "5.7.3"
-  }
+  },
+  "files": [
+    "bin",
+    "src",
+    "runtime",
+    "workflow",
+    "dashboard/app",
+    "dashboard/components",
+    "dashboard/lib",
+    "dashboard/public",
+    "dashboard/next.config.mjs",
+    "dashboard/postcss.config.mjs",
+    "dashboard/tsconfig.json",
+    "dashboard/next-env.d.ts",
+    "dashboard/package.json",
+    "dashboard/pnpm-lock.yaml",
+    "docs",
+    "tsconfig.json",
+    ".dockerignore",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "SECURITY.md",
+    "CHANGELOG.md"
+  ]
 }

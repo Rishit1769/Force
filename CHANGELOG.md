@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0-alpha.1 (unreleased)
 
 First public version.
 
@@ -9,7 +9,13 @@ First public version.
 - Hash-bound specification approval, persistent plans and independent verification.
 - Worker lanes, locks, stale-lock recovery and interrupted-run recovery.
 - Read-only dashboard with live agent activity.
-- Host execution only. The earlier Docker isolation was removed before this release.
+- Execution modes: `checked` (default), `unattended` (opt-in) and experimental
+  `container`.
+- Allowlisted environments for agents, workers and verification commands.
+- Worker web and browser tools off unless enabled.
+- Bundled workflow and specification templates, with `FORCE_WORKFLOW` and
+  `~/.force/workflow.md` overrides.
+- The earlier per-worker Docker isolation was removed before this release.
 
 Private notes, agent logs, a package cache and a third-party image were removed
 from the history before publication, so commit hashes differ from the original
