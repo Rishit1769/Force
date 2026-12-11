@@ -6,11 +6,11 @@ import { useStore } from "@/components/store";
 import { useSelectRow } from "@/components/select-row";
 import { Copy, Empty, PaneHead, State, elapsed, stamp } from "@/components/ui";
 import { useResource } from "@/lib/api";
-import { agentFor, attemptStatus, parseLogLine } from "@/lib/model";
+import { agentFor, parseLogLine } from "@/lib/model";
 import type { Attempt, LogContent } from "@/lib/types";
 
 export default function Page(): React.ReactElement {
-  const { project, tasks, execution, activity, selection, select, prefs, setPrefs, loading, connection } = useStore();
+  const { project, tasks, execution, activity, selection, select, prefs, setPrefs, loading, connection, statusOf } = useStore();
   const row = useSelectRow();
   const all = execution?.attempts ?? [];
   const now = useNow(connection !== "disconnected" && all.some(a => a.running));
@@ -54,7 +54,7 @@ export default function Page(): React.ReactElement {
             {attempts.map(a => (
               <button type="button" key={a.id} className="attempt-card" aria-current={a.id === current?.id}
                 onClick={() => { select({ kind: "attempt", id: a.id }); if (!prefs.inspectorOpen) setPrefs({ inspectorOpen: true }); }}>
-                <span><b>Attempt #{a.number}</b><State status={attemptStatus(a, task?.state === "verified")} /></span>
+                <span><b>Attempt #{a.number}</b><State status={statusOf(a)} /></span>
                 <span className="dim">{stamp(a.started)} · {elapsed(a.started, a.durationMs, a.running, now)}</span>
                 <span className="dim">{a.lane} lane · exit {a.exit ?? "not recorded"}</span>
                 {a.rotation && <span className="dim">new session: {a.rotation}</span>}

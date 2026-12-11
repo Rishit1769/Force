@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentFor, attemptStatus, buildTimeline, layoutGraph, parseLogLine, taskStatus, tickStep, duration } from "../dashboard/lib/model.ts";
+import { agentFor, attemptStatus, verifiedAttempts, buildTimeline, layoutGraph, parseLogLine, taskStatus, tickStep, duration } from "../dashboard/lib/model.ts";
 
 const attempt = (over: Partial<Parameters<typeof attemptStatus>[0]> = {}) => ({
   id: "a", run: "r", task: "T1", lane: "core", number: 1, started: "2026-01-01T00:00:00.000Z",
@@ -64,4 +64,15 @@ test("an attempt finds its activity record by brief file and session", () => {
   assert.equal(of({ session: null }), undefined);
   assert.equal(of({ session: null, running: true }), workers[0]);
   assert.equal(of({ run: "other" }), undefined);
+});
+
+test("only the latest successful attempt of a verified task counts as verified", () => {
+  const attempts = [
+    attempt({ id: "first" }),
+    attempt({ id: "second", started: "2026-01-01T00:05:00.000Z" }),
+    attempt({ id: "failed", started: "2026-01-01T00:09:00.000Z", exit: 1 }),
+    attempt({ id: "other", task: "T2" }),
+  ];
+  const tasks = [{ id: "t1", state: "verified" }, { id: "T2", state: "running" }];
+  assert.deepEqual([...verifiedAttempts(attempts, tasks)], ["second"]);
 });

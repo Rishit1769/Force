@@ -3,7 +3,6 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Dot, Empty, PaneHead } from "./ui";
 import { useStore } from "./store";
-import { attemptStatus } from "@/lib/model";
 
 function Section({ title, count, children, initial = true }: { title: string; count?: number; children: React.ReactNode; initial?: boolean }) {
   const [open, setOpen] = useState(initial);
@@ -18,7 +17,7 @@ function Section({ title, count, children, initial = true }: { title: string; co
 }
 
 export function Explorer(): React.ReactElement {
-  const { projects, project, selectProject, detail, execution, attempts, tasks, selection, select, prefs, setPrefs } = useStore();
+  const { projects, project, selectProject, detail, execution, attempts, tasks, selection, select, prefs, setPrefs, statusOf } = useStore();
   const router = useRouter();
   const plan = detail?.implementation.plan;
   const artifacts = [...(execution?.briefs ?? []).map(f => "briefs/" + f.name), ...(execution?.outputs ?? []).map(f => "runs/" + f.name)];
@@ -68,7 +67,7 @@ export function Explorer(): React.ReactElement {
             <li key={a.id}>
               <button type="button" aria-current={selection?.kind === "attempt" && selection.id === a.id}
                 onClick={() => { select({ kind: "attempt", id: a.id }); if (!prefs.inspectorOpen) setPrefs({ inspectorOpen: true }); }}>
-                <span className="name">{a.id.slice(0, 8)}</span><span className="tail">{a.task} #{a.number}</span><Dot status={attemptStatus(a, false)} />
+                <span className="name">{a.id.slice(0, 8)}</span><span className="tail">{a.task} #{a.number}</span><Dot status={statusOf(a)} />
               </button>
             </li>
           ))}

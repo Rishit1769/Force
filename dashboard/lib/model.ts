@@ -33,6 +33,20 @@ export function attemptStatus(attempt: AttemptLike, verified: boolean): Status {
   return verified ? "completed" : "unverified";
 }
 
+/**
+ * Attempts whose work was verified: for a verified task, its latest successful
+ * attempt. An earlier one that exited 0 was superseded, so it stays unverified.
+ */
+export function verifiedAttempts(attempts: AttemptLike[], tasks: { id: string; state: string }[]): Set<string> {
+  const verified = new Set(tasks.filter(t => t.state === "verified").map(t => t.id.toUpperCase()));
+  const latest = new Map<string, AttemptLike>();
+  for (const attempt of attempts) {
+    const seen = latest.get(attempt.task);
+    if (verified.has(attempt.task) && attempt.exit === 0 && (!seen || attempt.started > seen.started)) latest.set(attempt.task, attempt);
+  }
+  return new Set([...latest.values()].map(a => a.id));
+}
+
 /** `attempts` must be oldest first. Recorded plan state wins only where no attempt says more. */
 export function taskStatus(task: { id: string; state: string }, attempts: AttemptLike[]): Status {
   if (task.state === "verified") return "completed";
@@ -65,7 +79,7 @@ export function buildTimeline<A extends AttemptLike>(
     if (!Number.isFinite(start)) continue;
     const end = attempt.running ? Math.max(now, start) : attempt.durationMs === null ? null : start + attempt.durationMs;
     const blocks = lanes.get(attempt.lane) ?? [];
-    blocks.push({ attempt, status: attemptStatus(attempt, verified.has(attempt.task)), start, end });
+    blocks.push({ attempt, status: attemptStatus(attempt, verified.has(attempt.id)), start, end });
     lanes.set(attempt.lane, blocks);
   }
   const all = [...lanes.values()].flat();

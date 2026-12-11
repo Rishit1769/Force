@@ -4,7 +4,7 @@ import { useNow } from "@/components/clock";
 import { useStore } from "@/components/store";
 import { useSelectRow } from "@/components/select-row";
 import { Empty, PaneHead, State, elapsed, stamp, time } from "@/components/ui";
-import { attemptStatus, STATUS_LABEL, type Status } from "@/lib/model";
+import { STATUS_LABEL, type Status } from "@/lib/model";
 
 type Key = "id" | "task" | "state" | "started" | "elapsed" | "attempt" | "lane";
 const COLUMNS: { label: string; key?: Key }[] = [
@@ -14,7 +14,7 @@ const COLUMNS: { label: string; key?: Key }[] = [
 ];
 
 export default function Page(): React.ReactElement {
-  const { execution, locks, tasks, loading, connection } = useStore();
+  const { execution, locks, loading, connection, statusOf } = useStore();
   const row = useSelectRow();
   const all = execution?.attempts ?? [];
   const now = useNow(connection !== "disconnected" && all.some(a => a.running));
@@ -24,12 +24,12 @@ export default function Page(): React.ReactElement {
   const [sort, setSort] = useState<{ key: Key; down: boolean }>({ key: "started", down: true });
 
   const rows = useMemo(() => all.map(a => {
-    const state = attemptStatus(a, tasks.some(t => t.id.toUpperCase() === a.task && t.state === "verified"));
+    const state = statusOf(a);
     const process = a.running ? execution?.live.find(w => w.run === a.run && w.brief === a.brief) : undefined;
     // A lease belongs to the process now holding the lane, so only a running attempt can claim it.
     const lease = a.running ? locks?.leases.find(l => l.name === a.lane && l.task === a.task) : undefined;
     return { a, state, process, lease };
-  }), [all, tasks, execution, locks]);
+  }), [all, statusOf, execution, locks]);
 
   const needle = query.trim().toLowerCase();
   const shown = rows

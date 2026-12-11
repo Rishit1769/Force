@@ -3,17 +3,17 @@ import Link from "next/link";
 import { Copy, Empty, Group, PaneHead, Row, State, elapsed, stamp } from "./ui";
 import { useNow } from "./clock";
 import { useStore } from "./store";
-import { agentFor, attemptStatus } from "@/lib/model";
+import { agentFor } from "@/lib/model";
 import type { Attempt } from "@/lib/types";
 
 function AttemptList({ attempts, now }: { attempts: Attempt[]; now: number }) {
-  const { select } = useStore();
+  const { select, statusOf } = useStore();
   if (attempts.length === 0) return <Empty>No attempt recorded.</Empty>;
   return (
     <ul className="plain">
       {[...attempts].reverse().map(a => (
         <li key={a.id}><button type="button" className="line" onClick={() => select({ kind: "attempt", id: a.id })}>
-          <span>#{a.number} · <State status={attemptStatus(a, false)} /></span><span>{elapsed(a.started, a.durationMs, a.running, now)}</span>
+          <span>#{a.number} · <State status={statusOf(a)} /></span><span>{elapsed(a.started, a.durationMs, a.running, now)}</span>
         </button></li>
       ))}
     </ul>
@@ -21,7 +21,7 @@ function AttemptList({ attempts, now }: { attempts: Attempt[]; now: number }) {
 }
 
 export function Inspector(): React.ReactElement {
-  const { selection, tasks, execution, locks, activity, project, detail, connection } = useStore();
+  const { selection, tasks, execution, locks, activity, project, detail, connection, statusOf } = useStore();
   const all = execution?.attempts ?? [];
   const now = useNow(connection !== "disconnected" && all.some(a => a.running));
   const task = selection?.kind === "task" ? tasks.find(t => t.id === selection.id) : undefined;
@@ -77,7 +77,7 @@ export function Inspector(): React.ReactElement {
         <PaneHead title="INSPECTOR" meta={<b className="accent">{attempt.task} #{attempt.number}</b>} />
         <div className="scroll">
           <dl>
-            <Row label="Status"><State status={attemptStatus(attempt, false)} /></Row>
+            <Row label="Status"><State status={statusOf(attempt)} /></Row>
             <Row label="Attempt">{attempt.id}</Row>
             <Row label="Lane">{attempt.lane}</Row>
             <Row label="Integration">Hermes · OpenCode Go</Row>

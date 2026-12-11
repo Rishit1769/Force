@@ -1,7 +1,7 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useConnection, useResource, useServerVersion, type Connection } from "@/lib/api";
-import { taskStatus, type Status } from "@/lib/model";
+import { attemptStatus, taskStatus, verifiedAttempts, type Status } from "@/lib/model";
 import type { Activity, Attempt, Command, Execution, Locks, PlanPhase, PlanTask, Project, ProjectDetail, Run } from "@/lib/types";
 
 export type Selection =
@@ -30,6 +30,9 @@ interface Store {
   execution: Execution | null;
   locks: Locks | null;
   tasks: Task[];
+  /** Ids of the attempts whose work the plan records as verified. */
+  verified: ReadonlySet<string>;
+  statusOf: (attempt: Attempt) => Status;
   /** Attempts of the run being viewed, oldest first. */
   attempts: Attempt[];
   runId: string | null;
@@ -98,6 +101,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }): Reac
   const tasks = useMemo(() => (detail.data?.implementation.plan?.phases ?? []).flatMap(phase =>
     phase.tasks.map(task => ({ ...task, phase, status: taskStatus(task, execution.data?.attempts ?? []) }))), [detail.data, execution.data]);
 
+  const verified = useMemo(() => verifiedAttempts(execution.data?.attempts ?? [], tasks), [execution.data, tasks]);
+  const statusOf = useCallback((attempt: Attempt) => attemptStatus(attempt, verified.has(attempt.id)), [verified]);
+
   const selectProject = useCallback((id: string) => { setPrefs({ projectId: id }); setRunChoice(null); select(null); }, [setPrefs]);
   const selectRun = useCallback((id: string | null) => { setRunChoice(id); select(null); }, []);
 
@@ -105,7 +111,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }): Reac
     .filter((error): error is string => error !== null);
   const store: Store = {
     projects, project, detail: detail.data, activity: command.data?.activity ?? null, runs,
-    execution: execution.data, locks: locks.data, tasks, attempts, runId, selectRun, selectProject,
+    execution: execution.data, locks: locks.data, tasks, verified, statusOf, attempts, runId, selectRun, selectProject,
     selection, select, prefs, setPrefs, connection, version,
     loading: projectList.loading || (project !== null && (detail.loading || execution.loading)),
     errors,

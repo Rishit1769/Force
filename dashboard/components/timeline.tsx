@@ -11,7 +11,7 @@ const MAX_WIDTH = 120_000;
 const LEGEND: Status[] = ["completed", "unverified", "running", "recovery", "failed", "interrupted", "waiting"];
 
 export function Timeline(): React.ReactElement {
-  const { attempts, tasks, activity, runId, runs, execution, selection, select, prefs, setPrefs, loading, project, connection } = useStore();
+  const { attempts, tasks, verified, activity, runId, runs, execution, selection, select, prefs, setPrefs, loading, project, connection } = useStore();
   // Without a connection nothing new is known, so elapsed time stops advancing.
   const now = useNow(connection !== "disconnected" && (attempts.some(a => a.running) || runs.some(r => r.id === runId && r.endedAt === null)));
   const scroller = useRef<HTMLDivElement>(null);
@@ -19,10 +19,7 @@ export function Timeline(): React.ReactElement {
   const [view, setView] = useState({ left: 0, width: 800 });
 
   const run = runs.find(r => r.id === runId) ?? null;
-  const timeline = useMemo(() => {
-    const verified = new Set(tasks.filter(t => t.state === "verified").map(t => t.id.toUpperCase()));
-    return buildTimeline(attempts, verified, run, now);
-  }, [attempts, tasks, run, now]);
+  const timeline = useMemo(() => buildTimeline(attempts, verified, run, now), [attempts, verified, run, now]);
 
   // Zoom 1 fits the whole run in the visible width.
   const space = Math.max(240, view.width - LABEL - 24);
