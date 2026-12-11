@@ -1,6 +1,6 @@
 /** Read-only views used by the workstation screens. Every list and file read is bounded. */
 import { execFileSync } from "node:child_process";
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { HermesReader, orchestratorTrace } from "../core/activity.ts";
 import { tailLines } from "../core/collectors/logs.ts";
@@ -102,7 +102,8 @@ export function executionView(home: string, reg: Registry, project: Project) {
 }
 
 const MAX_TRACED = 60;
-const TOOL_EVENTS = 40;
+const TRACE_MESSAGES = 500;
+const READ_BYTES = 2 * 1024 * 1024;
 
 /**
  * Records behind the Command Network that the other views do not carry: timed
@@ -114,7 +115,8 @@ export function networkView(home: string, hermesHome: string, project: Project, 
   // Keys come from agent-written paths, so they are collected in a Map.
   const reads = new Map<string, number>();
   let untimed = 0;
-  if (run === undefined) return { run: null, tools, reads: {}, truncated: false, untimed };
+  let capped = 0;
+  if (run === undefined) return { run: null, tools, reads: {}, truncated: false, untimed, capped, readsPartial: false };
 
   const attempts = taskRecords(laneRoot(home, project.id), MAX_ATTEMPTS)
     .filter(row => row.project === project.id && row.run === run.id);
@@ -122,24 +124,34 @@ export function networkView(home: string, hermesHome: string, project: Project, 
   const hermes = new HermesReader(hermesHome);
   try {
     for (const row of traced) {
-      const until = row.durationMs === null ? undefined : new Date(Date.parse(row.started) + row.durationMs + 1000).toISOString();
+      // With no recorded end, the next dispatch into the same session bounds the attempt.
+      const next = attempts.filter(other => other.session === row.session && other.started > row.started)
+        .reduce<number>((first, other) => Math.min(first, Date.parse(other.started)), Infinity);
+      const end = row.durationMs === null ? next - 1 : Date.parse(row.started) + row.durationMs + 1000;
+      const until = Number.isFinite(end) ? new Date(end).toISOString() : undefined;
+      const trace = hermes.trace(row.session!, project.path, TRACE_MESSAGES, row.started, until);
+      if (trace.capped) capped++;
       // A resumed session holds earlier tasks too, so the attempt's own window bounds it.
-      for (const action of hermes.trace(row.session!, project.path, TOOL_EVENTS, row.started, until).actions) {
+      for (const action of trace.actions) {
         if (action.at === null) untimed++;
         else tools.push({ attempt: row.id, at: action.at, kind: action.kind, text: action.text, failed: action.status === "failed" });
       }
     }
   } finally { hermes.close(); }
 
-  for (const action of orchestratorTrace(tailLines(run.eventsPath, 2 * 1024 * 1024), project.path).actions) {
+  // Only names of files that exist become keys: redaction covers values, not keys.
+  const outputs = new Set(files(project.path, OUTPUT_DIR, isOutput).map(file => file.name));
+  for (const action of orchestratorTrace(tailLines(run.eventsPath, READ_BYTES), project.path).actions) {
     if (action.launchedBrief !== undefined || (action.kind !== "reviewing" && action.kind !== "inspecting")) continue;
     for (const file of action.files) {
       if (!file.startsWith(OUTPUT_DIR + "/")) continue;
       const name = basename(file);
+      if (!outputs.has(name)) continue;
       reads.set(name, (reads.get(name) ?? 0) + 1);
     }
   }
-  return { run: run.id, tools, reads: Object.fromEntries(reads), truncated: traced.length === MAX_TRACED, untimed };
+  const readsPartial = (() => { try { return run.eventsPath !== null && statSync(run.eventsPath).size > READ_BYTES; } catch { return false; } })();
+  return { run: run.id, tools, reads: Object.fromEntries(reads), truncated: attempts.filter(row => row.session !== null).length > MAX_TRACED, untimed, capped, readsPartial };
 }
 
 export function lockView(home: string, reg: Registry, project: Project) {

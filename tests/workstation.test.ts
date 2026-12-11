@@ -78,7 +78,7 @@ test("log reads are limited to listed project logs", async t => {
 
 test("network view counts untimed report reads and rejects another project's run", async t => {
   const { get } = await setup(t);
-  assert.deepEqual(JSON.parse((await get("/network")).body).data, { run: null, tools: [], reads: {}, truncated: false, untimed: 0 });
+  assert.deepEqual(JSON.parse((await get("/network")).body).data, { run: null, tools: [], reads: {}, truncated: false, untimed: 0, capped: 0, readsPartial: false });
   assert.equal((await get("/network?run=r-20260101000000-abcdef")).status, 404);
 });
 
@@ -86,6 +86,7 @@ const CLAUDE_EVENTS = (repo: string) => [
   { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "cat docs/review/runs/a.out" } }] } },
   { type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Read", input: { file_path: repo + "/docs/review/runs/a.out" } }] } },
   { type: "assistant", message: { content: [{ type: "text", text: "docs/review/runs/a.out looks fine" }] } },
+  { type: "assistant", message: { content: [{ type: "tool_use", id: "t3", name: "Read", input: { file_path: repo + "/docs/review/runs/api_key=zzzzzzzzzzzz.out" } }] } },
 ];
 const CODEX_EVENTS = () => [
   { type: "item.completed", item: { id: "i1", type: "command_execution", command: "/bin/zsh -lc 'tail -20 docs/review/runs/a.out'", exit_code: 0 } },
@@ -101,6 +102,8 @@ for (const [orchestrator, events, expected] of [["claude", CLAUDE_EVENTS, 2], ["
     const reg = openRegistry(join(home, "force.db"));
     reg.insertRun({ id: run, projectId: id, orchestrator, promptKind: "start", eventsPath });
     reg.close();
+    mkdirSync(join(repo, "docs/review/runs"), { recursive: true });
+    writeFileSync(join(repo, "docs/review/runs/a.out"), "EXIT=0\n");
 
     mkdirSync(join(root, "hermes"), { recursive: true });
     const db = new DatabaseSync(join(root, "hermes/state.db"));
@@ -118,9 +121,29 @@ for (const [orchestrator, events, expected] of [["claude", CLAUDE_EVENTS, 2], ["
       rotation: null, exit: 0, verificationAtExit: "pending orchestrator review", contextBefore: null, contextAfter: null, first: null, usage: null,
       prompt: { stableHash: "", stableBytes: 0, submittedHash: "", submittedBytes: 0, systemHash: null, systemBytes: null, toolsHash: null, toolsBytes: null } });
 
+    // Interrupted, with no recorded end: the next task in the resumed session bounds it.
+    recordTask(lanes, { id: "44444444-4444-4444-8444-444444444444", project: id, specHash: "a".repeat(64), run, task: "T3", domain: "core",
+      lane: "core", model: "m", brief: "docs/review/briefs/b.md", started: "2026-01-01T00:20:00.000Z", durationMs: null, session: "s2", mode: "fresh",
+      rotation: null, exit: null, verificationAtExit: "pending orchestrator review", contextBefore: null, contextAfter: null, first: null, usage: null,
+      prompt: { stableHash: "", stableBytes: 0, submittedHash: "", submittedBytes: 0, systemHash: null, systemBytes: null, toolsHash: null, toolsBytes: null } });
+    recordTask(lanes, { id: "55555555-5555-4555-8555-555555555555", project: id, specHash: "a".repeat(64), run, task: "T4", domain: "core",
+      lane: "core", model: "m", brief: "docs/review/briefs/c.md", started: "2026-01-01T00:30:00.000Z", durationMs: 60_000, session: "s2", mode: "fresh",
+      rotation: null, exit: 0, verificationAtExit: "pending orchestrator review", contextBefore: null, contextAfter: null, first: null, usage: null,
+      prompt: { stableHash: "", stableBytes: 0, submittedHash: "", submittedBytes: 0, systemHash: null, systemBytes: null, toolsHash: null, toolsBytes: null } });
+    const later = new DatabaseSync(join(root, "hermes/state.db"));
+    const add = later.prepare("INSERT INTO messages (session_id, role, tool_calls, timestamp) VALUES (?, 'assistant', ?, ?)");
+    add.run("s2", call("interrupted-work"), start + 601);
+    add.run("s2", call("next-task-work"), start + 1201);
+    for (let i = 0; i < 100; i++) add.run("s2", call("step " + i), start + 1202 + i / 10);
+    later.close();
+
     const { body } = await get("/network?run=" + run);
     const data = JSON.parse(body).data;
-    assert.deepEqual(data.tools.map((tool: { at: string }) => tool.at), ["2026-01-01T00:10:01.000Z", "2026-01-01T00:10:02.000Z"]);
+    const of = (attempt: string) => data.tools.filter((tool: { attempt: string }) => tool.attempt.startsWith(attempt));
+    assert.deepEqual(of("3333").map((tool: { at: string }) => tool.at), ["2026-01-01T00:10:01.000Z", "2026-01-01T00:10:02.000Z"]);
+    assert.equal(of("4444").length, 1, "an interrupted attempt does not absorb the next task's calls");
+    assert.equal(of("5555").length, 101, "every call of a long attempt is read");
+    assert.equal(data.capped, 0);
     assert.equal(data.untimed, 1);
     assert.deepEqual(data.reads, { "a.out": expected });
     assert.ok(!body.includes("zzzzzzzzzzzz"), "tool text is redacted");
