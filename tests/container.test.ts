@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { request } from "node:http";
+import { fileURLToPath } from "node:url";
 import { mkdtempSync, realpathSync, renameSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,6 +71,7 @@ test("the container is unprivileged, limited and sees only the repository and it
   const sources = mounts.map(mount => /source=([^,]+)/.exec(mount)![1]);
   assert.ok(sources.every(source => source.startsWith(repo) || source.startsWith(join(home, "containers"))));
   assert.ok(mounts.filter(mount => mount.endsWith(",readonly")).length === 2);
+  assert.ok(mounts.some(mount => mount.endsWith("target=/workspace/.git")), ".git must be its own mount point");
   // Only the orchestrator's own credential, and by name so the value stays off the argv.
   assert.ok(args.includes("ANTHROPIC_API_KEY"));
   assert.ok(!args.includes("OPENAI_API_KEY") && !args.includes("GITHUB_TOKEN"));
@@ -119,3 +122,45 @@ test("a run that replaces Git hooks or config is reported", () => inRepo(async (
   assert.equal(await runInContainer("claude", ["--container"], io, client), 3);
   assert.match(err.join(""), /Inspect them before running any Git command/);
 }));
+
+test("the provider policy isolates the agent behind an allowlisting proxy and cleans up", () => inRepo(async ({ home, io }) => {
+  writeFileSync(join(home, "config.json"), JSON.stringify({ container: { network: "provider", allowHosts: ["registry.npmjs.org"] } }));
+  const client = fakeDocker();
+  const queries: string[][] = [];
+  const query = client.query;
+  client.query = (args, env) => { queries.push(args); return query(args, env); };
+  assert.equal(await runInContainer("claude", ["--container"], io, client), 0);
+  const create = queries.find(args => args[0] === "network" && args[1] === "create")!;
+  assert.ok(create.includes("--internal"));
+  const proxy = queries.find(args => args[0] === "run")!;
+  assert.ok(proxy.includes("FORCE_EGRESS_ALLOW=api.anthropic.com,registry.npmjs.org"));
+  const { args } = client.runs[0];
+  assert.equal(args[args.indexOf("--network") + 1], create.at(-1));
+  assert.ok(args.includes("HTTPS_PROXY=http://force-egress:8080"));
+  assert.equal(queries.filter(q => q[0] === "network" && q[1] === "rm").length, 2);
+  client.runs.length = 0;
+  assert.equal(await runInContainer("status", ["--container"], io, client), 0);
+  assert.equal(client.runs[0].args[client.runs[0].args.indexOf("--network") + 1], "none");
+}));
+
+test("the egress proxy tunnels only allowed hosts on port 443", async () => {
+  const proxy = spawn(process.execPath, [fileURLToPath(new URL("../runtime/container/egress-proxy.js", import.meta.url))], {
+    env: { FORCE_EGRESS_ALLOW: "allowed.invalid", FORCE_EGRESS_PORT: "0", FORCE_EGRESS_HOST: "127.0.0.1" },
+  });
+  try {
+    const port = await new Promise<number>(resolve => proxy.stdout.once("data", data => resolve(Number(String(data).split(" ")[1]))));
+    const status = (target: string) => new Promise<number>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "CONNECT", path: target });
+      req.on("connect", (response, socket) => { socket.destroy(); resolve(response.statusCode!); });
+      req.on("error", reject);
+      req.end();
+    });
+    for (const target of ["example.com:443", "allowed.invalid:22", "127.0.0.1:443", "sub.allowed.invalid:443"]) {
+      assert.equal(await status(target), 403, target);
+    }
+    // Allowed but unresolvable: the proxy tries and reports the upstream failure.
+    assert.equal(await status("allowed.invalid:443"), 502);
+  } finally {
+    proxy.kill();
+  }
+});

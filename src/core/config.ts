@@ -14,10 +14,11 @@ export interface ForceConfig {
   mode: ExecutionMode | null;
   forward: string[];
   webTools: boolean;
-  container: { image: string | null; network: string; memory: string; cpus: string };
+  container: { image: string | null; network: string; allowHosts: string[]; memory: string; cpus: string };
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
 
 export class ConfigError extends Error {}
 
@@ -62,7 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ForceConfig {
   const execution = section(root.execution, "execution", ["mode"]);
   const environment = section(root.env, "env", ["forward"]);
   const workers = section(root.workers, "workers", ["webTools"]);
-  const container = section(root.container, "container", ["image", "network", "memory", "cpus"]);
+  const container = section(root.container, "container", ["image", "network", "allowHosts", "memory", "cpus"]);
   if (execution.mode !== undefined && !EXECUTION_MODES.includes(execution.mode as ExecutionMode)) {
     throw new ConfigError(`${configPath()}: execution.mode must be one of ${EXECUTION_MODES.join(", ")}.`);
   }
@@ -72,6 +73,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ForceConfig {
   const fromEnv = env.FORCE_ENV_FORWARD?.split(",").map((name) => name.trim()).filter(Boolean);
   const network = text(container.network, "container.network", /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/, "bridge");
   if (network === "host") throw new ConfigError(`${configPath()}: container.network "host" is not allowed.`);
+  const allowHosts = container.allowHosts ?? [];
+  if (!Array.isArray(allowHosts) || !allowHosts.every((host) => typeof host === "string" && HOSTNAME.test(host))) {
+    throw new ConfigError(`${configPath()}: container.allowHosts must be a list of hostnames.`);
+  }
   return {
     mode: (execution.mode as ExecutionMode | undefined) ?? null,
     forward: [...new Set([...envNames(environment.forward, `${configPath()}: env.forward`),
@@ -81,6 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ForceConfig {
       image: container.image === undefined ? null
         : text(container.image, "container.image", /^[a-z0-9][A-Za-z0-9_./:@-]{0,200}$/, ""),
       network,
+      allowHosts: allowHosts as string[],
       memory: text(container.memory, "container.memory", /^\d{1,6}[mg]$/i, "4g"),
       cpus: text(container.cpus, "container.cpus", /^\d{1,3}(\.\d{1,2})?$/, "2"),
     },

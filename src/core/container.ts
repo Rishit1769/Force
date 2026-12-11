@@ -48,7 +48,9 @@ export function containerArgs(spec: ContainerSpec): string[] {
     "--pids-limit", "512", "--memory", spec.settings.memory, "--cpus", spec.settings.cpus,
     "--network", spec.settings.network,
     ...bind(spec.repo, "/workspace"),
-    // Hooks and config would run on your host the next time you use Git there.
+    // A mount point cannot be renamed, so .git cannot be swapped out. Hooks and
+    // config would run on your host the next time you use Git there.
+    ...bind(join(spec.repo, ".git"), "/workspace/.git"),
     ...bind(join(spec.repo, ".git", "hooks"), "/workspace/.git/hooks", true),
     ...bind(join(spec.repo, ".git", "config"), "/workspace/.git/config", true),
     ...bind(spec.state, "/state"),
@@ -82,4 +84,20 @@ export function gitGuard(repo: string): string {
   add(join(repo, ".git", "config.worktree"));
   add(join(repo, ".git", "hooks"));
   return digest.digest("hex");
+}
+
+export const EGRESS_ALIAS = "force-egress";
+
+export function egressNames(projectId: string): { network: string; proxy: string } {
+  return { network: "force-net-" + projectId, proxy: "force-egress-" + projectId };
+}
+
+/** Hostnames reachable under the "provider" network policy. */
+export function providerHosts(orch: "claude" | "codex", env: NodeJS.ProcessEnv, extra: string[]): string[] {
+  const hosts = orch === "claude" ? ["api.anthropic.com"] : ["api.openai.com", "chatgpt.com", "auth.openai.com"];
+  const base = env[orch === "claude" ? "ANTHROPIC_BASE_URL" : "OPENAI_BASE_URL"];
+  if (base) {
+    try { hosts.push(new URL(base).hostname); } catch { /* the agent reports an invalid base URL */ }
+  }
+  return [...new Set([...hosts, ...extra])];
 }

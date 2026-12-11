@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } fro
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, executionMode, loadConfig, type ForceConfig } from "../core/config.ts";
-import { containerArgs, containerName, containerStateDir, gitGuard } from "../core/container.ts";
+import { containerArgs, containerName, containerStateDir, EGRESS_ALIAS, egressNames, gitGuard, providerHosts } from "../core/container.ts";
 import { filterEnv } from "../core/env.ts";
 import { forceHome, projectId } from "../core/paths.ts";
 import { openRegistry } from "../core/registry.ts";
@@ -163,16 +163,49 @@ export async function runInContainer(command: "init" | "claude" | "codex" | "sta
   // A forwarded host value must not override the container's own paths or FORCE settings.
   const envNames = [...(launches ? CREDENTIALS[command] : []), ...config.forward].filter((key) =>
     io.env[key] !== undefined && !(key in containerEnv) && !["PATH", "TMPDIR"].includes(key) && !key.startsWith("DOCKER_"));
+  const uid = process.getuid!(), gid = process.getgid!();
+  const policy = launches ? config.container.network : "none";
+  const egress = egressNames(id);
+  if (policy === "provider") {
+    const proxyEnv = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+    containerEnv.HTTPS_PROXY = containerEnv.HTTP_PROXY = `http://${EGRESS_ALIAS}:8080`;
+    containerEnv.NO_PROXY = "localhost,127.0.0.1";
+    containerEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+    containerEnv.FORCE_ENV_FORWARD = [...config.forward, ...proxyEnv].join(",");
+  }
   const dockerArgs = containerArgs({
-    image, name, repo, state, uid: process.getuid!(), gid: process.getgid!(),
-    tty: io.stdinIsTTY && io.stdoutIsTTY, settings: config.container, envNames,
+    image, name, repo, state, uid, gid, tty: io.stdinIsTTY && io.stdoutIsTTY, envNames,
+    settings: { ...config.container, network: policy === "provider" ? egress.network : policy },
     env: containerEnv,
     command: ["force", command, ...args.filter((arg) => arg !== "--container")],
   });
   if (launches) {
     io.stdout.write("Container mode (experimental): permission checks are bypassed inside the container; " +
-      "workers are unavailable; network '" + config.container.network + "'.\n");
+      "workers are unavailable; network '" + policy + "'.\n");
   }
+  const removeEgress = () => {
+    client.query(["rm", "--force", egress.proxy], dockerEnv(io.env));
+    client.query(["network", "rm", egress.network], dockerEnv(io.env));
+  };
+  if (policy === "provider") {
+    const hosts = providerHosts(command as "claude" | "codex", io.env, config.container.allowHosts);
+    removeEgress();
+    const steps = [
+      ["network", "create", "--internal", egress.network],
+      ["run", "--detach", "--init", "--name", egress.proxy, "--user", `${uid}:${gid}`, "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--read-only", "--pids-limit", "64", "--memory", "256m",
+        "--env", "FORCE_EGRESS_ALLOW=" + hosts.join(","), image, "node", "/opt/force/runtime/container/egress-proxy.js"],
+      ["network", "connect", "--alias", EGRESS_ALIAS, egress.network, egress.proxy],
+    ];
+    for (const step of steps) {
+      if (client.query(step, dockerEnv(io.env)).status !== 0) {
+        removeEgress();
+        return fail("Could not set up the provider network policy (docker " + step[0] + " failed).");
+      }
+    }
+    io.stdout.write("Outbound HTTPS is limited to: " + hosts.join(", ") + "\n");
+  }
+
   const before = gitGuard(repo);
   let code: number;
   try {
@@ -180,6 +213,7 @@ export async function runInContainer(command: "init" | "claude" | "codex" | "sta
   } finally {
     // --rm removes a finished container; this covers a docker client that died first.
     client.query(["rm", "--force", name], dockerEnv(io.env));
+    if (policy === "provider") removeEgress();
   }
   if (gitGuard(repo) !== before) {
     return fail("WARNING: .git, its config or its hooks changed during the container run. " +
