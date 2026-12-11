@@ -78,3 +78,13 @@ export interface LogSource { id: string; label: string; kind: "events" | "stderr
 export interface LogContent { source: string; truncated: boolean; size: number; lines: string[] }
 
 export interface Snapshot { at: string; runningRuns: { id: string; projectId: string; startedAt: string }[] }
+
+export interface NetworkRecords {
+  run: string | null;
+  tools: { attempt: string; at: string; kind: string; text: string; failed: boolean }[];
+  /** Times the orchestrator opened each worker output file. Not timed. */
+  reads: Record<string, number>;
+  truncated: boolean;
+  /** Worker tool calls whose record has no timestamp. */
+  untimed: number;
+}
