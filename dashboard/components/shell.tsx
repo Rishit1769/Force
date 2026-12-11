@@ -2,15 +2,17 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { Activity, FileText, FolderTree, GitFork, Lock, PanelBottom, PanelLeft, PanelRight, ScanSearch, Users, type LucideIcon } from "lucide-react";
+import { Activity, FileText, FolderTree, GitFork, Lock, Network, PanelBottom, PanelLeft, PanelRight, ScanSearch, Users, type LucideIcon } from "lucide-react";
 import { Dock } from "./dock";
 import { Explorer } from "./explorer";
 import { Inspector } from "./inspector";
+import { NetworkFilters, NetworkInspector, NetworkStream } from "./network-panels";
+import { useNetwork } from "./network-state";
 import { useStore } from "./store";
 import { SCREENS } from "@/lib/routes";
 
 const ICONS: Record<string, LucideIcon> = {
-  "/": Activity, "/graph": GitFork, "/workers": Users, "/inspector": ScanSearch, "/locks": Lock, "/logs": FileText, "/explorer": FolderTree,
+  "/": Activity, "/graph": GitFork, "/network": Network, "/workers": Users, "/inspector": ScanSearch, "/locks": Lock, "/logs": FileText, "/explorer": FolderTree,
 };
 
 /** A draggable, keyboard-adjustable divider. `sign` is the drag direction that grows the panel. */
@@ -41,6 +43,9 @@ const CONNECTION = { connecting: "Connecting", live: "Live", stale: "No heartbea
 export function Shell({ children }: { children: React.ReactNode }): React.ReactElement {
   const { projects, project, execution, activity, runs, runId, selectRun, selectProject, prefs, setPrefs, connection, version, errors, tasks, locks, attempts } = useStore();
   const path = usePathname();
+  const network = path === "/network";
+  const { full, peek } = useNetwork();
+  const bare = network && full;
   const router = useRouter();
 
   useEffect(() => {
@@ -59,7 +64,7 @@ export function Shell({ children }: { children: React.ReactNode }): React.ReactE
   const dock = path !== "/logs" && path !== "/inspector";
 
   return (
-    <div className="workstation">
+    <div className="workstation" data-full={bare}>
       <header className="titlebar">
         <strong className="brand"><span className="mark" aria-hidden="true">F</span>FORCE</strong>
         <span className="sep">/</span>
@@ -93,26 +98,26 @@ export function Shell({ children }: { children: React.ReactNode }): React.ReactE
       </nav>
 
       <div className="body">
-        {prefs.explorerOpen && (
+        {prefs.explorerOpen && !bare && (
           <>
-            <aside className="explorer" style={{ width: prefs.explorerWidth }} aria-label="Project explorer"><Explorer /></aside>
+            <aside className="explorer" style={{ width: prefs.explorerWidth }} aria-label={network ? "Network filters" : "Project explorer"}>{network ? <NetworkFilters /> : <Explorer />}</aside>
             <Resizer axis="x" sign={1} value={prefs.explorerWidth} min={180} max={420} label="Resize explorer" onChange={v => setPrefs({ explorerWidth: v })} />
           </>
         )}
         <div className="center">
           {errors.length > 0 && <p className="banner" role="alert">Showing the last data received. {errors[0]}</p>}
           <main className="main">{children}</main>
-          {dock && prefs.dockOpen && (
+          {dock && prefs.dockOpen && !bare && (
             <>
               <Resizer axis="y" sign={-1} value={prefs.dockHeight} min={90} max={520} label="Resize terminal dock" onChange={v => setPrefs({ dockHeight: v })} />
-              <div className="dock" style={{ height: prefs.dockHeight }}><Dock /></div>
+              <div className="dock" style={{ height: prefs.dockHeight }}>{network ? <NetworkStream /> : <Dock />}</div>
             </>
           )}
         </div>
-        {prefs.inspectorOpen && (
+        {(bare ? peek : prefs.inspectorOpen) && (
           <>
             <Resizer axis="x" sign={-1} value={prefs.inspectorWidth} min={240} max={520} label="Resize inspector" onChange={v => setPrefs({ inspectorWidth: v })} />
-            <aside className="inspector" style={{ width: prefs.inspectorWidth }} aria-label="Inspector"><Inspector /></aside>
+            <aside className="inspector" style={{ width: prefs.inspectorWidth }} aria-label="Inspector">{network ? <NetworkInspector /> : <Inspector />}</aside>
           </>
         )}
       </div>
