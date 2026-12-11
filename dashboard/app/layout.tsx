@@ -1,30 +1,21 @@
 import type { Metadata, Viewport } from "next";
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-500.css";
+import "@fontsource/ibm-plex-sans/latin-600.css";
+import "@fontsource/jetbrains-mono/latin-400.css";
+import "@fontsource/jetbrains-mono/latin-500.css";
 import "./globals.css";
 import { Shell } from "@/components/shell";
-import { StreamProvider } from "@/components/stream-provider";
+import { StoreProvider } from "@/components/store";
 
-export const metadata: Metadata = {
-  title: { default: "FORCE dashboard", template: "%s · FORCE" },
-  description: "Read-only FORCE operations dashboard.",
-};
+export const metadata: Metadata = { title: "FORCE", description: "Read-only FORCE execution workstation." };
+export const viewport: Viewport = { themeColor: "#151515", width: "device-width", initialScale: 1 };
 
-export const viewport: Viewport = {
-  themeColor: "#141311",
-  width: "device-width",
-  initialScale: 1,
-};
-
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}): React.ReactElement {
+export default function RootLayout({ children }: { children: React.ReactNode }): React.ReactElement {
   return (
     <html lang="en">
       <body>
-        <StreamProvider>
-          <Shell>{children}</Shell>
-        </StreamProvider>
+        <StoreProvider><Shell>{children}</Shell></StoreProvider>
       </body>
     </html>
   );

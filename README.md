@@ -14,7 +14,7 @@ Orchestration infrastructure for autonomous coding agents. FORCE takes an approv
 - **Worker lanes and locks.** Each lane and task is locked while a worker runs; stale locks are recovered using process identity.
 - **Bounded recovery.** Interrupted runs are reconciled; failed verification gets up to two correction runs.
 - **Independent verification.** The plan's checks are rerun in a fresh clone of the verified commit.
-- **Observability.** A loopback dashboard with live agent activity, tasks, logs, Git history and token usage.
+- **Observability.** A read-only loopback [execution workstation](docs/dashboard.md): worker timeline, plan dependency graph, attempts, locks, logs, Git history and recorded token usage.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/guarantees.md](docs/guarantees.md).
 

@@ -37,6 +37,7 @@ import {
 import { BASE_CSP, DASHBOARD_REVISION, htmlPolicy, loadDashboardBuild, type DashboardBuild } from "./dashboardBuild.ts";
 import { readPlan } from "../core/plan.ts";
 import { workerMetrics } from "./workerMetrics.ts";
+import { executionView, lockView, logContent, logSources } from "./workstation.ts";
 import { buildActivity, type ProjectActivity } from "./activity.ts";
 import {
   activityKinds, blockerMetrics, concurrency, gitStats, hermesLogEntries, orchestratorRecords, planSummaries,
@@ -836,6 +837,35 @@ export function createServer(options: ApiOptions): Server {
           })) ?? [],
           receipt: implementation.completion,
         }, new Date().toISOString()));
+        return;
+      }
+      if (segments.length === 4 && (segments[3] === "execution" || segments[3] === "locks" || segments[3] === "logs")) {
+        const runId = url.searchParams.get("run");
+        const run = runId === null ? undefined : reg!.getRun(runId);
+        if (runId !== null && (!RUN_ID_RE.test(runId) || run?.projectId !== id)) {
+          reply(404, failure("not found"));
+          return;
+        }
+        if (segments[3] === "execution") {
+          reply(200, guarded("execution", () => srcAvailable(executionView(ctx.forceHome, reg!, project), new Date().toISOString())));
+          return;
+        }
+        if (segments[3] === "locks") {
+          reply(200, guarded("locks", () => srcAvailable(lockView(ctx.forceHome, reg!, project), new Date().toISOString())));
+          return;
+        }
+        const selected = run ?? reg!.latestRun(id);
+        const source = url.searchParams.get("source");
+        if (source === null) {
+          reply(200, guarded("logs", () => srcAvailable(logSources(ctx.forceHome, project, selected), new Date().toISOString())));
+          return;
+        }
+        const content = logContent(ctx.forceHome, project, selected, source);
+        if (content === null) {
+          reply(404, failure("not found"));
+          return;
+        }
+        reply(200, srcAvailable(content, new Date().toISOString()));
         return;
       }
       if (segments[3] === "runs" && segments.length === 4) {
