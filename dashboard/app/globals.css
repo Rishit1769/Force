@@ -185,3 +185,14 @@ input[type="search"], input[type="text"], .field { border: 1px solid var(--line)
 .attempt-card { display: grid; width: 100%; gap: 2px; padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--line); border-left: 2px solid transparent; font: 11px/1.5 var(--mono); }
 .attempt-card > span:first-child { display: flex; justify-content: space-between; gap: 8px; }
 .attempt-card[aria-current="true"] { background: var(--raised); border-left-color: var(--accent); }
+
+.logs { flex: 1; display: grid; grid-template: minmax(0, 1fr) / 190px minmax(0, 1fr); min-height: 0; }
+.streams { overflow: auto; border-right: 1px solid var(--line); }
+.streams button { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 3px 12px; font: 11px/1.7 var(--mono); text-align: left; border-left: 2px solid transparent; }
+.streams button[aria-current="true"] { background: var(--raised); border-left-color: var(--accent); }
+.streams .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pane-head .field, .pane-head input[type="search"] { flex: 0 1 auto; min-width: 0; }
+.pane-head input[type="search"] { width: 120px; }
+.pane-head select.field { max-width: 130px; }
+input[type="time"] { color-scheme: dark; width: 92px; }
+.pane-head .meta:empty { display: none; }

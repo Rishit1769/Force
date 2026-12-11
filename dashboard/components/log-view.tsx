@@ -11,8 +11,10 @@ const WRAPPED_LIMIT = 1500;
  * wrapped rows vary in height, so that mode renders the newest lines only.
  * Content is always a text node, never markup.
  */
-export function LogView({ lines, wrap, follow, onUserScroll, selected, onSelect }: {
-  lines: LogLine[]; wrap: boolean; follow: boolean; onUserScroll?: () => void; selected?: number | null; onSelect?: (line: LogLine) => void;
+export function LogView({ lines, wrap, follow, onUserScroll, selected, range, onSelect }: {
+  lines: LogLine[]; wrap: boolean; follow: boolean; onUserScroll?: () => void; selected?: number | null;
+  /** Inclusive line-number range highlighted for copying. */
+  range?: [number, number] | null; onSelect?: (line: LogLine, extend: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 600 });
@@ -44,7 +46,8 @@ export function LogView({ lines, wrap, follow, onUserScroll, selected, onSelect 
       <div style={wrap ? undefined : { height: lines.length * LINE_HEIGHT, position: "relative" }}>
         <div style={wrap ? undefined : { position: "absolute", top: first * LINE_HEIGHT, minWidth: "100%" }}>
           {lines.slice(first, last).map(line => (
-            <div key={line.n} className="logline" aria-selected={selected === line.n} onClick={() => onSelect?.(line)}>
+            <div key={line.n} className="logline" aria-selected={selected === line.n || (!!range && line.n >= range[0] && line.n <= range[1])}
+              onClick={event => onSelect?.(line, event.shiftKey)}>
               <span className="ln">{line.n + 1}</span>
               {line.at !== null && <span className="at">{time(line.at)}</span>}
               {line.type !== null && <span className="type">{line.type}</span>}
