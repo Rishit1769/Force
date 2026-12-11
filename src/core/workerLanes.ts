@@ -43,6 +43,11 @@ export function assignment(brief: string): Assignment {
   return { task: task.toUpperCase(), domain, lane: slot ? domain + "--" + slot : domain, exception: slot !== undefined };
 }
 
+/** The task body sent to Hermes, without the FORCE routing headers. */
+export function workerTaskBody(brief: string): string {
+  return brief.trimStart().replace(/^(?:FORCE-(?:Task|Domain|Lane-Slot|Parallel-Reason):[^\r\n]*[\r\n]+)+/, "").trim();
+}
+
 export interface LaneState {
   session: string | null;
   tasks: number;

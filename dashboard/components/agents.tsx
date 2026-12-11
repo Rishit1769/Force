@@ -155,6 +155,7 @@ function TokenStrip({ agent }: { agent: AgentView }): React.ReactElement | null 
   if (shown.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-muted" title={t.reasoning !== null ? `${t.reasoning} reasoning tokens (part of output)` : undefined}>
+      {agent.role === "worker" && <span>Session totals</span>}
       {shown.map(([k, v]) => <span key={k}><span className="font-mono text-fg">{compact(v)}</span> {k}</span>)}
     </div>
   );

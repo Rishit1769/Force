@@ -29,7 +29,7 @@ import { readPlan, type ImplementationPlan } from "../core/plan.ts";
 import type { Project, Registry, Run } from "../core/registry.ts";
 import { readTailInside, readFileInside } from "../core/safefs.ts";
 import { readSpec } from "../core/spec.ts";
-import { laneRoot, taskRecords, MODEL, PROVIDER } from "../core/workerLanes.ts";
+import { assignment, laneRoot, taskRecords, workerTaskBody, MODEL, PROVIDER } from "../core/workerLanes.ts";
 import { liveWorkers, type WorkerProcess } from "../core/workers.ts";
 
 export interface AgentView {
@@ -264,6 +264,7 @@ function buildProject(
     (run.endedAt === null || Date.parse(at) <= Date.parse(run.endedAt) + 1000);
   const outs = outsSrc.available ? outsSrc.data.filter(out => inRun(out.mtime)) : [];
   const sessions = hermes.sessionsIn(project.path, run.startedAt).filter(session => session.startedAt !== null && inRun(session.startedAt));
+  const turns = hermes.workerTurns(project.path, run.startedAt);
   const claimed = new Set<string>();
   const orchestratorId = `orch:${run.id}`;
 
@@ -271,28 +272,52 @@ function buildProject(
     const stem = briefName.replace(/\.md$/, "");
     let briefText: string | null = null;
     try { briefText = readFileInside(project.path, "docs/review/briefs/" + briefName, 64 * 1024); } catch { /* Unreadable or unsafe path. */ }
-    const out = outs.find((o) => o.name.replace(/\.(out|log|txt)$/, "") === stem) ?? null;
+    const output = outs.find((o) => o.name.replace(/\.(out|log|txt)$/, "") === stem) ?? null;
     const record = live.find((worker) => basename(worker.brief) === briefName) ?? null;
+    const launches = launched.filter(action => action.launchedBrief === briefName);
+    const launch = launches.at(-1);
     const attempt = attempts.find(row => row.brief !== undefined && basename(row.brief) === briefName &&
       (record === null || row.started === record.startedAt));
     const hermesEffort = record?.hermesEffort ?? attempt?.hermesEffort ?? null;
-    let session = out?.sessionId != null && !claimed.has(out.sessionId) ? sessions.find((s) => s.id === out.sessionId) ?? null : null;
-    if (session === null && briefText !== null) {
-      session = sessions.find((s) => !claimed.has(s.id) && promptContainsBrief(s.firstPrompt, briefText)) ?? null;
+    const launchStart = record?.startedAt ?? launch?.at ?? run.startedAt;
+    const out = output !== null && Date.parse(output.mtime) >= Date.parse(launchStart) ? output : null;
+    let assigned: ReturnType<typeof assignment> | null = null;
+    if (briefText !== null) {
+      try { assigned = assignment(briefText); } catch { /* Legacy briefs lack routing headers. */ }
     }
-    if (session !== null) claimed.add(session.id);
-    const wtrace = session === null ? { actions: [], next: null, report: null, lastAt: null } : hermes.trace(session.id, project.path);
+    const body = assigned !== null && briefText !== null ? workerTaskBody(briefText) : "";
+    const matches = body === "" ? [] : turns.filter(candidate =>
+      Date.parse(candidate.at) >= Date.parse(launchStart) &&
+      (out?.exit == null || Date.parse(candidate.at) <= Date.parse(out.mtime)) &&
+      (out?.sessionId == null || candidate.session.id === out.sessionId) &&
+      (candidate.prompt.trimEnd().endsWith("\n## Task\n" + body) ||
+       candidate.prompt.trimEnd() === "## Next task · same domain and scope rules\n" + body));
+    const turn = matches.length === 1 ? matches[0] : null;
+    let session = turn?.session ?? null;
+    if (assigned === null) {
+      session = out?.sessionId != null && !claimed.has(out.sessionId) ? sessions.find(s => s.id === out.sessionId) ?? null : null;
+      if (session === null && briefText !== null) {
+        session = sessions.find(s => !claimed.has(s.id) && promptContainsBrief(s.firstPrompt, briefText)) ?? null;
+      }
+      if (session !== null) claimed.add(session.id);
+    }
+    const wtrace = session === null ? { actions: [], next: null, report: null, lastAt: null } :
+      hermes.trace(session.id, project.path, 120, turn?.at, out?.exit != null ? out.mtime : undefined);
     const edited = [...new Set(wtrace.actions.filter((a) => a.kind === "editing").flatMap((a) => a.files))];
-    const link = linkTask(tasks, session?.id ?? out?.sessionId ?? null, edited);
-    const launchIndex = trace.actions.findIndex((a) => a.launchedBrief === briefName);
+    const assignedTask = assigned === null ? undefined : tasks.find(task => task.id.toUpperCase() === assigned.task);
+    const link = assigned !== null ? (assignedTask === undefined ? null : { task: assignedTask, via: "FORCE task assignment in worker brief" }) :
+      linkTask(tasks, session?.id ?? out?.sessionId ?? null, edited);
+    const launchIndex = launch === undefined ? -1 : trace.actions.indexOf(launch);
     const afterLaunch = launchIndex < 0 ? [] : trace.actions.slice(launchIndex + 1);
-    const workerStart = record?.startedAt ?? session?.startedAt ?? launched.find(a => a.launchedBrief === briefName)?.at ?? null;
+    const workerStart = record?.startedAt ?? turn?.at ?? session?.startedAt ?? launch?.at ?? null;
     const commitsTouching = edited.length === 0 ? [] : runCommits
       .filter((c) => workerStart === null || Date.parse(c.date) >= Date.parse(workerStart) - 1000)
       .filter((c) => c.files.some((f) => edited.includes(f))).map((c) => c.hash);
     const finished = out !== null && out.exit !== null;
-    const lastEventAt = finished ? out!.mtime : wtrace.lastAt ?? session?.endedAt ?? null;
-    const sessionFinished = session?.endedAt != null;
+    // Hermes can retain a prior turn's end timestamp while a reused session is live.
+    const sessionFinished = record === null && session?.endedAt != null &&
+      (turn === null || Date.parse(session.endedAt) >= Date.parse(turn.at));
+    const lastEventAt = finished ? out!.mtime : wtrace.lastAt ?? (sessionFinished ? session?.endedAt ?? null : null);
     const live_ = liveness({ processAlive: record !== null ? true : (finished || sessionFinished ? null : false), finished: finished || sessionFinished, lastEventMs: lastEventAt === null ? null : Date.parse(lastEventAt), startedMs: Date.parse(workerStart ?? ""), nowMs });
     const latest = wtrace.actions.at(-1) ?? null;
     let state: ActivityKind;
@@ -353,7 +378,7 @@ function buildProject(
       sessionId: session?.id ?? out?.sessionId ?? null,
       brief: `docs/review/briefs/${briefName}`,
       output: out === null ? null : `docs/review/runs/${out.name}`,
-      endedAt: finished ? out!.mtime : session?.endedAt ?? (runEnded ? run.endedAt : null),
+      endedAt: finished ? out!.mtime : (sessionFinished ? session?.endedAt ?? null : null) ?? (runEnded ? run.endedAt : null),
       evidence: { launches: launched.filter(a => a.launchedBrief === briefName).map(a => redactAction(a, redact)), resultAt: finished ? out!.mtime : null },
       verification: [],
     };

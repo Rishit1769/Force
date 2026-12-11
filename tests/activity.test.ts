@@ -158,11 +158,11 @@ function hermesDb(file: string, repo: string, startSec: number): void {
   const db = new DatabaseSync(file);
   db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL, ended_at REAL, model TEXT, model_config TEXT,
     input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, reasoning_tokens INTEGER,
-    api_call_count INTEGER, tool_call_count INTEGER, cwd TEXT);
+    api_call_count INTEGER, tool_call_count INTEGER, cwd TEXT, billing_provider TEXT);
     CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, timestamp REAL);`);
   const cfg = JSON.stringify({ gateway_runtime: { provider: "opencode-go" } });
   const session = (id: string, ended: number | null, prompt: string, calls: [string, Record<string, unknown>][]): void => {
-    db.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(id, startSec + 5, ended, "deepseek-v4.1-flash", cfg, 100, 20, 50, 3, 4, calls.length, repo);
+    db.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").run(id, startSec + 5, ended, "deepseek-v4.1-flash", cfg, 100, 20, 50, 3, 4, calls.length, repo, "opencode-go");
     db.prepare("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)").run(id, "user", prompt, startSec + 5);
     calls.forEach(([name, args], i) => {
       db.prepare("INSERT INTO messages (session_id, role, tool_calls, timestamp) VALUES (?,?,?,?)").run(
@@ -276,6 +276,34 @@ test("buildActivity assembles parallel, finished, failed and interrupted agents 
 
   assert.equal(added.liveness, "initializing");
   assert.equal(added.lastEventAt, null);
+
+  const db = new DatabaseSync(join(hermes, "state.db"));
+  db.prepare("UPDATE sessions SET started_at = ?, ended_at = ? WHERE id = 'local-aaa'")
+    .run(startSec - 600, startSec - 500);
+  const cases = [
+    { name: "fresh", session: "local-ccc", body: "Fresh routed task body", wrapper: "rules\n\n## Task", oldFiles: "src/c.py" },
+    { name: "resume", session: "local-aaa", body: "Resumed routed task body", wrapper: "## Next task · same domain and scope rules", oldFiles: "src/a.py" },
+  ];
+  const routed = cases.map(({ name, session, body, wrapper }) => {
+    writeFileSync(join(repo, `docs/review/briefs/${name}.md`), `FORCE-Task: T-${name}\nFORCE-Domain: worker-domain\n\n${body}\n`);
+    db.prepare("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', ?, ?)")
+      .run(session, wrapper + "\n" + body, startSec + 75);
+    return { ...liveRecord, brief: join(repo, `docs/review/briefs/${name}.md`), startedAt: new Date((startSec + 74) * 1000).toISOString() };
+  });
+  db.close();
+  const [withRouted] = buildActivity(reg, [project], {
+    forceHome, hermesHome: hermes, redact: s => s, liveWorkers: () => routed, pidAlive: () => true,
+    nowMs: (startSec + 80) * 1000,
+  });
+  for (const { name, session, oldFiles } of cases) {
+    const worker = withRouted.workers.find(worker => worker.id.endsWith(":" + name))!;
+    assert.equal(worker.sessionId, session);
+    assert.equal(worker.liveness, "active");
+    assert.equal(worker.endedAt, null);
+    assert.equal(worker.tokens?.input, 100);
+    assert.equal(worker.lastEventAt, new Date((startSec + 75) * 1000).toISOString());
+    assert.ok(!worker.files.includes(oldFiles), "previous turn's files must not leak into current task");
+  }
 
   const p1 = { id: "P1", description: "First", state: "verified", dependsOn: [], tasks: [] };
   const p2 = { ...p1, id: "P2", dependsOn: ["P1"] };

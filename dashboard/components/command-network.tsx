@@ -56,7 +56,7 @@ const NodeCard = memo(function NodeCard({ data, selected }: NodeProps<AgentNode>
       <p className="truncate text-xs text-muted">{agent.provider ?? (agent.model ? agent.name : "Model unreported")}{agent.effort ? " · " + agent.effort + (agent.effortSource === "hermes-argument" ? " sent to Hermes" : " configured") : ""}</p>
       <p className="mt-2 truncate text-xs" title={agent.task?.description ?? agent.objective ?? undefined}>{agent.task?.description ?? agent.runningTasks[0]?.description ?? agent.objective ?? "No task recorded"}</p>
       <p className="truncate text-xs text-muted" title={activitySentence(agent)}>{activitySentence(agent)}</p>
-      <p className="mt-2 flex justify-between text-xs text-muted"><span>{elapsed}</span><span>{token ? compact(token.output) + " output tokens" : "Tokens unreported"}</span></p>
+      <p className="mt-2 flex justify-between text-xs text-muted"><span>{elapsed}</span><span>{token ? compact(token.output) + (agent.role === "worker" ? " session output tokens" : " output tokens") : "Tokens unreported"}</span></p>
       {agent.stages && <div className="cc-stages" aria-label={stages + " of " + agent.stages.length + " stages evidenced"}>
         {agent.stages.map(stage => <span key={stage.name} data-done={stage.done} title={stage.name + (stage.evidence ? ": " + stage.evidence : " not observed")} />)}
       </div>}

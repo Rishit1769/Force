@@ -418,14 +418,40 @@ export class HermesReader {
     }
   }
 
+  /** Recent user turns, including turns in sessions created before this run. */
+  workerTurns(repo: string, since: string): { session: HermesSessionRow; at: string; prompt: string }[] {
+    if (this.db === null) return [];
+    try {
+      const rows = this.db.prepare(`
+        SELECT s.*, m.content AS turn_prompt, m.timestamp AS turn_at
+        FROM messages m JOIN sessions s ON s.id = m.session_id
+        WHERE m.role = 'user' AND m.timestamp >= ? AND s.cwd = ?
+        ORDER BY m.timestamp DESC, m.id DESC
+      `).all(Date.parse(since) / 1000, repo) as Record<string, unknown>[];
+      return rows.flatMap(row => {
+        const at = epochIso(row.turn_at);
+        if (at === null || typeof row.turn_prompt !== "string") return [];
+        return [{ at, prompt: row.turn_prompt, session: {
+          id: String(row.id), startedAt: epochIso(row.started_at), endedAt: epochIso(row.ended_at),
+          model: str(row.model), provider: str(row.billing_provider), firstPrompt: null,
+          tokens: {
+            input: num(row.input_tokens), output: num(row.output_tokens), cacheRead: num(row.cache_read_tokens),
+            reasoning: num(row.reasoning_tokens), modelCalls: num(row.api_call_count), toolCalls: num(row.tool_call_count),
+          },
+        } }];
+      });
+    } catch { return []; }
+  }
+
   /** Tool-call actions for one session (oldest first, newest `limit`). */
-  trace(sessionId: string, repo: string, limit = 120): WorkerTrace {
+  trace(sessionId: string, repo: string, limit = 120, since?: string, until?: string): WorkerTrace {
     const empty: WorkerTrace = { actions: [], next: null, report: null, lastAt: null };
     if (this.db === null) return empty;
     try {
       const rows = (this.db.prepare(
-        `SELECT role, tool_calls, content, timestamp FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
-      ).all(sessionId, limit) as Record<string, unknown>[]).reverse();
+        `SELECT role, tool_calls, content, timestamp FROM messages WHERE session_id = ? AND coalesce(timestamp >= ?, 1) AND coalesce(timestamp <= ?, 1) ORDER BY id DESC LIMIT ?`,
+      ).all(sessionId, since === undefined ? null : Date.parse(since) / 1000,
+        until === undefined ? null : Date.parse(until) / 1000, limit) as Record<string, unknown>[]).reverse();
       const actions: Action[] = [];
       let next: string | null = null;
       let report: string | null = null;

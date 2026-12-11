@@ -11,7 +11,7 @@ import { readPlan } from "../src/core/plan.ts";
 import { readSpec } from "../src/core/spec.ts";
 import {
   acquireLane, assignment, hashText, laneRoot, MODEL, primerPath, PROVIDER, REASONING, readRecord,
-  recordTask, recordWorkerBlock, rotation, savePrimer, TOOLSETS, validDomain, workerReasoning, writeRecord, type LaneState, type Primer,
+  recordTask, recordWorkerBlock, rotation, savePrimer, TOOLSETS, validDomain, workerReasoning, workerTaskBody, writeRecord, type LaneState, type Primer,
 } from "../src/core/workerLanes.ts";
 import { firstRequest, logPosition, sessionUsage, usageDelta } from "../src/core/workerUsage.ts";
 import { buildRedactor } from "../src/core/redact.ts";
@@ -150,7 +150,7 @@ async function runWorker(root: string, chosen: ReturnType<typeof assignment>, pr
   const id = randomUUID();
   // An unclean exit poisons this session before any provider work starts.
   writeRecord(root, path, { session: resume, tasks: resume ? stored!.tasks : 0, last: Date.now(), failed: true, fingerprint });
-  const delta = task.trimStart().replace(/^(?:FORCE-(?:Task|Domain|Lane-Slot|Parallel-Reason):[^\r\n]*[\r\n]+)+/, "").trim();
+  const delta = workerTaskBody(task);
   const prompt = (resume ? "## Next task · same domain and scope rules" : stable + "\n\n## Task") + "\n" + delta;
   execFileSync("git", ["-C", repo, "status", "--porcelain=v1", "--untracked-files=no"], { stdio: "ignore", timeout: 5000 });
   const parentPid = Number(env.FORCE_LAUNCH_PID);
