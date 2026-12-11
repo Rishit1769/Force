@@ -4,5 +4,6 @@ export const SCREENS = [
   { href: "/graph", label: "Task dependency graph" },
   { href: "/workers", label: "Worker sessions" },
   { href: "/inspector", label: "Execution inspector" },
+  { href: "/locks", label: "Lock registry" },
   { href: "/explorer", label: "Project and plan explorer" },
 ] as const;
