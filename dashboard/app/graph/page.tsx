@@ -34,15 +34,16 @@ export default function Page(): React.ReactElement {
     return ids;
   }, [selected, graph]);
 
-  const fit = () => {
+  const fit = (least = 0.2) => {
     const node = viewport.current;
     if (!node || !graph) return;
     const k = Math.min(1.4, (node.clientWidth - 32) / graph.width, (node.clientHeight - 32) / graph.height);
-    setView({ k: Math.max(0.2, k), x: 16, y: 16 });
+    setView({ k: Math.max(least, k), x: 16, y: 16 });
   };
   // Fit once per plan shape; live state updates keep the reader's viewport.
   const shape = plan ? plan.phases.map(p => p.id + ":" + p.tasks.length + ":" + p.dependsOn.join(",")).join(";") : "";
-  useEffect(fit, [shape]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The first view stays readable; the Fit button shows the whole graph.
+  useEffect(() => fit(0.9), [shape]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const zoom = (factor: number, cx?: number, cy?: number) => setView(v => {
     const node = viewport.current;
@@ -72,7 +73,7 @@ export default function Page(): React.ReactElement {
         <button type="button" className="button" aria-label="Zoom out" onClick={() => zoom(1 / 1.25)}>−</button>
         <span className="meta">{Math.round(view.k * 100)}%</span>
         <button type="button" className="button" aria-label="Zoom in" onClick={() => zoom(1.25)}>+</button>
-        <button type="button" className="button" onClick={fit}>Fit</button>
+        <button type="button" className="button" onClick={() => fit()}>Fit</button>
       </PaneHead>
       {!graph || graph.nodes.length === 0 ? (
         <Empty>{loading ? "Loading plan…" : "No dependency graph: " + (detail?.implementation.reason ?? activity?.planIssue ?? (detail?.implementation.status === "unapproved" ? "the specification is not approved." : "no readable implementation plan."))}</Empty>
