@@ -11,12 +11,19 @@ First public version.
 - Read-only execution workstation: worker-lane timeline, dependency graph, worker
   sessions, execution inspector, lock registry, log viewer and plan explorer.
 - Execution modes: `checked` (default), `unattended` (opt-in) and experimental
-  `container`.
+  `container`, explained by `force modes`. Unsupported combinations and unknown
+  options are refused. Checked mode has no workers.
+- Container mode network policy limited to the model provider (`provider`).
+- Installable as a compiled package built with `pnpm pack:release`; not on npm.
 - Allowlisted environments for agents, workers and verification commands.
 - Worker web and browser tools off unless enabled.
 - Bundled workflow and specification templates, with `FORCE_WORKFLOW` and
   `~/.force/workflow.md` overrides.
 - The earlier per-worker Docker isolation was removed before this release.
+
+Known limits: no complete run with real agents has been repeated for this
+release, the dashboard has been checked with seeded data in Chromium only, and
+container mode is experimental.
 
 Private notes, agent logs, a package cache and a third-party image were removed
 from the history before publication, so commit hashes differ from the original

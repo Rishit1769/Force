@@ -30,8 +30,11 @@ stored, and in some cases inspect other processes' environments.
 - **Checked:** your own Claude Code allow rules apply and may be broad. Git hooks
   run on commit. Verification commands run as you after you confirm each one.
 - **Unattended:** everything your user can reach.
-- **Container:** the mounted repository and state directory, the credentials
-  passed in, and the network. See
+- **Container:** the repository (including Git history) and state directory are
+  writable, the credentials passed in are readable, and the network is open
+  unless you set `container.network` to `provider` or `none`. Read-only Git hooks
+  and config are tamper protection, not a boundary, and files the agent writes
+  can run on your host later. See
   [docs/execution.md](docs/execution.md#container-mode-experimental).
 
 Run unattended mode only with specifications and repositories you trust,

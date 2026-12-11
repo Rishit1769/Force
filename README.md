@@ -7,6 +7,14 @@ Orchestration infrastructure for autonomous coding agents. FORCE takes an approv
 
 **Status:** alpha (0.1.0-alpha.1), developed on macOS. Not production-hardened.
 
+| | State |
+|---|---|
+| Install from a built package, `init`, `status`, instruction files, dashboard | Tested on macOS and Linux |
+| Locks, recovery, plans, verification, environment filtering | Covered by the test suite, which uses stand-ins for the agents |
+| Dashboard | Tested against seeded data in headless Chromium only |
+| Complete runs with real Claude Code, Codex and Hermes agents | **Not repeated for this release** |
+| Container mode and its `provider` network policy | **Experimental** |
+
 ## What it does
 
 - **Spec approval bound to a hash.** A human approves `dream_build.md` in a terminal; editing it revokes the approval.
@@ -30,7 +38,7 @@ No other worker provider is supported. Each integration needs its own installati
 
 ## Requirements
 
-- macOS (on Linux the test suite passes, but no live agent run has been done)
+- macOS. On Linux the install checks and test suite pass, but no live agent run has been done. Windows is not supported.
 - Node.js 22.18 or newer
 - pnpm, Git, and Corepack (for the dashboard's pinned pnpm)
 - `claude` or `codex`, plus `hermes` configured for OpenCode Go, on `PATH`
@@ -82,6 +90,7 @@ Both commands spend provider quota. To keep unattended mode as your default, and
 | `force init` | Register the repository, scan it, record the spec hash, and take approval. Idempotent. |
 | `force claude.md` / `force agents.md` | Write the FORCE-managed section of `CLAUDE.md` / `AGENTS.md`, preserving other content. |
 | `force claude` / `force codex` | Preflight, reconcile, and run the orchestrator. `--checked`, `--unattended` or `--container` picks the mode; `--fresh` starts a new session; `--yes` continues past the quota warning. |
+| `force modes` | Explain the execution modes and show your current settings. |
 | `force container build` | Build the image for container mode (experimental). |
 | `force status [--json]` | Show project state. |
 | `force recover-worker` | Inspect or recover worker locks (dry run unless `--apply`). |
@@ -194,10 +203,8 @@ revision applies on the next fresh session. Changes to the approved spec or
 runtime compatibility rotate the lane. The four-task, six-hour and 120k context
 rotation limits remain in place.
 
-The Usage, Lanes and Project Command Centre pages display task-boundary records
-separately from historical session totals. First-request figures depend on
-Hermes logging the request. Unavailable values are omitted. Go allowance is
-shown only from provider-reported data and cannot be derived from token counts.
+The dashboard shows token usage per attempt where Hermes records it. First-request
+figures depend on Hermes logging the request, and unavailable values are omitted.
 
 The launcher is copied at run startup. Existing runs keep their current behavior. Domain lanes take effect on the next
 FORCE launch.
