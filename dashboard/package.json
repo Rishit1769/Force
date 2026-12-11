@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc --noEmit"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "5.3.1",
