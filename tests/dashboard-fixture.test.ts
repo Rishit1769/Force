@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/server/api.ts";
@@ -35,6 +36,11 @@ test("the workstation API describes a busy, recovering project without leaking l
   assert.deepEqual(ownership, { launcher: "terminated", planning: "live", storage: "live" });
   assert.deepEqual(locks.legacy.map((l: { name: string }) => l.name), ["docs"]);
   assert.equal(locks.recoveries[0].name, "parser");
+
+  appendFileSync(join(fixture.home, "runs", fixture.currentRun, "stderr.log"),
+    "request failed: Bearer abcdefghijklmnop123456 api_key=zzzzzzzzzzzz\n");
+  const log = (await get(fixture.id + "/logs?source=stderr")).data;
+  assert.equal(log.lines.at(-1), "request failed: [REDACTED] api_key=[REDACTED]");
 
   const detail = (await get(fixture.id)).data;
   assert.equal(detail.implementation.plan.phases.length, 5);

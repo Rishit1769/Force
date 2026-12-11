@@ -91,6 +91,7 @@ input[type="search"], input[type="text"], .field { border: 1px solid var(--line)
 .row dt { color: var(--dim); flex: none; }
 .row dd { font: 11px/1.6 var(--mono); text-align: right; overflow-wrap: anywhere; min-width: 0; }
 .group { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.group .row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0; }
 .group h3 { color: var(--dim); font-weight: 400; margin-bottom: 4px; }
 .plain li { font: 11px/1.7 var(--mono); overflow-wrap: anywhere; }
 .line { display: flex; justify-content: space-between; width: 100%; font: 11px/1.8 var(--mono); }

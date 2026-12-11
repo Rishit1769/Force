@@ -93,6 +93,16 @@ export function Inspector(): React.ReactElement {
             <Row label="Lock heartbeat">{held[0]?.heartbeat ? stamp(held[0].heartbeat) + " (diagnostic)" : null}</Row>
             <Row label="Output file">{attempt.output}</Row>
           </dl>
+          {attempt.usage && (
+            <Group title="Recorded usage">
+              <dl>
+                <Row label="Fresh input tokens">{attempt.usage.fresh?.toLocaleString()}</Row>
+                <Row label="Cached input tokens">{attempt.usage.cached?.toLocaleString()}</Row>
+                <Row label="Output tokens">{attempt.usage.output?.toLocaleString()}</Row>
+                <Row label="Model / tool calls">{attempt.usage.modelCalls ?? "?"} / {attempt.usage.toolCalls ?? "?"}</Row>
+              </dl>
+            </Group>
+          )}
           {agent && agent.files.length > 0 && <Group title="Files observed"><ul className="plain">{agent.files.map(f => <li key={f}>{f}</li>)}</ul></Group>}
         </div>
       </>
@@ -148,6 +158,17 @@ export function Inspector(): React.ReactElement {
               <Row label="Spec approval">{execution?.spec ? (execution.spec.approved ? "approved " + stamp(execution.spec.approvedAt) : "not approved") : null}</Row>
               <Row label="Block reason">{project.blockReason ?? "none"}</Row>
             </dl>
+            {activity?.orchestrator && (
+              <Group title="Orchestrator">
+                <dl>
+                  <Row label="State">{activity.orchestrator.stateLabel}</Row>
+                  <Row label="Status">{activity.orchestrator.status}</Row>
+                  <Row label="Model">{activity.orchestrator.model}</Row>
+                  <Row label="Last event">{activity.orchestrator.lastEventAt ? stamp(activity.orchestrator.lastEventAt) : null}</Row>
+                  <Row label="Tokens in / out">{activity.orchestrator.tokens ? `${activity.orchestrator.tokens.input?.toLocaleString() ?? "?"} / ${activity.orchestrator.tokens.output?.toLocaleString() ?? "?"}` : null}</Row>
+                </dl>
+              </Group>
+            )}
             <p className="pad dim">Select a task, attempt, lock or log line to inspect it.</p>
           </>
         ) : <Empty>No project selected.</Empty>}

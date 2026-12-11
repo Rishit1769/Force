@@ -49,6 +49,7 @@ export interface Attempt {
   id: string; run: string; task: string; domain: string; lane: string; model: string; brief: string | null;
   output: string | null; number: number; started: string; durationMs: number | null; exit: number | null;
   running: boolean; session: string | null; mode: string; rotation: string | null; verificationAtExit: string;
+  usage: { fresh: number | null; cached: number | null; output: number | null; modelCalls: number | null; toolCalls: number | null } | null;
 }
 export interface FileEntry { name: string; size: number; mtime: string }
 export interface Execution {
