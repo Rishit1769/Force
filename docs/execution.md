@@ -118,6 +118,9 @@ force claude --container
 force status --container
 ```
 
+The image is built on your machine and downloads Claude Code and Codex, which
+have their own terms. Do not redistribute it.
+
 What the container gets:
 
 - the repository at `/workspace`, with `.git/hooks` and `.git/config` read-only;
