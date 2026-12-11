@@ -76,9 +76,8 @@
     z-index: -1;
     inset: 0;
     pointer-events: none;
-    background:
-      linear-gradient(180deg, #190e0bd1, #1d100a9e 44%, #120a0770),
-      url("/images/sunset-yellow.jpeg") center center / cover no-repeat;
+    /* Temporary neutral background until the dashboard redesign lands. */
+    background: #141414;
   }
 
   a {
