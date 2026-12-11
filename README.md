@@ -37,23 +37,32 @@ No other worker provider is supported. Each integration needs its own installati
 
 ## Install
 
+FORCE is not published to npm yet. Build the package from a clone and install it:
+
 ```bash
 git clone https://github.com/Rishit1769/Force.git
 cd Force
-pnpm install --frozen-lockfile
-(cd dashboard && corepack pnpm@9.15.9 install --frozen-lockfile && corepack pnpm@9.15.9 build)
-mkdir -p ~/.local/bin && ln -sf "$PWD/bin/force" ~/.local/bin/force   # ~/.local/bin must be on PATH
+corepack pnpm@9.15.9 install --frozen-lockfile
+(cd dashboard && corepack pnpm@9.15.9 install --frozen-lockfile)
+corepack pnpm@9.15.9 pack:release                       # writes build/force-<version>.tgz
+npm install -g ./build/force-0.1.0-alpha.1.tgz
 force --version
 ```
 
-The CLI has no runtime dependencies; Node runs the TypeScript directly. Because Node does not do that inside `node_modules`, install from a clone or an extracted release archive; `npm install -g` is not supported.
+Uninstall with `npm uninstall -g force`; your state in `~/.force/` is kept. The
+package is compiled JavaScript with the built dashboard and has no runtime
+dependencies.
+
+For development, run from the checkout instead: build the dashboard
+(`cd dashboard && corepack pnpm@9.15.9 build`) and link `bin/force` onto your
+`PATH`. Node runs the TypeScript directly there.
 
 ## Quick start
 
 In a Git repository whose root holds a `dream_build.md` specification:
 
 ```bash
-cp /path/to/Force/workflow/dream_build.template.md dream_build.md
+cp "$(npm root -g)/force/workflow/dream_build.template.md" dream_build.md
 force init          # registers the repository; nothing runs yet
 # Finish the spec, set "**Status:** APPROVED", commit it, then in a real terminal:
 force init          # type APPROVE

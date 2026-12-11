@@ -23,6 +23,7 @@ import { acquireLock, pidAlive, releaseLock } from "../core/lock.ts";
 import { PLAN_FILE, planDirectory, readPlan } from "../core/plan.ts";
 import { committedHead, verifyHost, verifyCommits } from "../core/verification.ts";
 import { forceHome, projectId } from "../core/paths.ts";
+import { SOURCE_EXT } from "../core/ext.ts";
 import { ConfigError, executionMode, loadConfig, type ExecutionMode, type ForceConfig } from "../core/config.ts";
 import { filterEnv, secretValues } from "../core/env.ts";
 import { resolveWorkflow, WorkflowError, type Workflow } from "../core/workflow.ts";
@@ -455,8 +456,8 @@ async function launchOnce(
     for (const rel of [
       "runtime/check-plan.ts", "runtime/domain-worker.ts", "src/core/workerLanes.ts", "src/core/workerLock.ts", "src/core/workerProtocol.ts", "src/core/workerUsage.ts", "src/core/redact.ts", "src/core/workers.ts", "src/core/lock.ts", "src/core/paths.ts", "src/core/plan.ts",
       "src/core/safefs.ts", "src/core/spec.ts", "src/core/env.ts", "docs/implementation-plan.md",
-    ]) {
-      const target = join(planTools, rel === "runtime/domain-worker.ts" ? "runtime/worker.ts" : rel);
+    ].map((path) => path.replace(/\.ts$/, SOURCE_EXT))) {
+      const target = join(planTools, rel === "runtime/domain-worker" + SOURCE_EXT ? "runtime/worker" + SOURCE_EXT : rel);
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
       copyFileSync(join(installDir, rel), target);
     }
@@ -469,8 +470,8 @@ async function launchOnce(
     const workerRunner = delegation ? installWorkerLauncher(installDir, join(planTools, "worker"), {
       HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir, FORCE_LAUNCH_PID: String(process.pid),
       FORCE_REPO: repo, FORCE_HOME_DIR: home, FORCE_PROJECT_ID: id, FORCE_SPEC_HASH: spec.hash,
-      FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
-      FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker.ts"),
+      FORCE_NODE: process.execPath, FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan" + SOURCE_EXT),
+      FORCE_WORKER_EXECUTOR: join(planTools, "runtime", "worker" + SOURCE_EXT),
       FORCE_HERMES_BIN: binaries.get("hermes")!,
       FORCE_CLIENT_PATH: io.env.PATH ?? "",
       FORCE_ENV_FORWARD: config.forward.join(","), FORCE_WORKER_WEB_TOOLS: config.webTools ? "1" : "0",
@@ -599,7 +600,7 @@ async function launchOnce(
       FORCE_PROJECT_ID: id,
       FORCE_SPEC_HASH: spec.hash,
       FORCE_NODE: process.execPath,
-      FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan.ts"),
+      FORCE_PLAN_VALIDATOR: join(planTools, "runtime", "check-plan" + SOURCE_EXT),
       FORCE_RUN_DIR: runDir,
       FORCE_REPO: repo,
       FORCE_HOME_DIR: home,

@@ -13,3 +13,4 @@ dashboard/out/
 !.env.example
 *.db
 *.db-*
+build/

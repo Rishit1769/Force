@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SOURCE_EXT } from "../core/ext.ts";
 import { readFileBytesInside } from "../core/safefs.ts";
 
 export const BASE_CSP =
@@ -69,15 +70,7 @@ export function loadDashboardBuild(directory: string | undefined): DashboardBuil
 
 // Evaluated when the code loads, so an old process cannot claim the new revision.
 const here = dirname(fileURLToPath(import.meta.url));
-export const DASHBOARD_REVISION = createHash("sha256")
-  .update(readFileSync(join(here, "api.ts")))
-  .update(readFileSync(join(here, "activity.ts")))
-  .update(readFileSync(join(here, "metrics.ts")))
-  .update(readFileSync(join(here, "workerMetrics.ts")))
-  .update(readFileSync(join(here, "workstation.ts")))
-  .update(readFileSync(join(here, "..", "core", "activity.ts")))
-  .update(readFileSync(join(here, "..", "core", "workerLock.ts")))
-  .update(readFileSync(join(here, "..", "core", "workerProtocol.ts")))
-  .update(readFileSync(join(here, "dashboardBuild.ts")))
-  .update(readFileSync(join(here, "..", "cli", "dashboard.ts")))
-  .digest("hex");
+export const DASHBOARD_REVISION = [
+  "api", "activity", "metrics", "workerMetrics", "workstation", "../core/activity", "../core/workerLock",
+  "../core/workerProtocol", "dashboardBuild", "../cli/dashboard",
+].reduce((digest, name) => digest.update(readFileSync(join(here, name + SOURCE_EXT))), createHash("sha256")).digest("hex");

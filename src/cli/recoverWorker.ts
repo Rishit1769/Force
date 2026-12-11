@@ -15,7 +15,7 @@ function requireQuietLegacyWorkers(home: string, project: string): void {
   const processes = execFileSync("/bin/ps", ["-axo", "comm=,args="], { encoding: "utf8", timeout: 5000 });
   if (processes.split("\n").some(line =>
     /^\s*(?:\S*\/)?(?:node|bash|python[\d.]*|hermes)\s/.test(line) &&
-    /\/runtime\/(?:domain-worker|worker)\.ts\s|\/run-worker\.sh\s|\bhermes\s+chat\b/.test(line))) {
+    /\/runtime\/(?:domain-worker|worker)\.[jt]s\s|\/run-worker\.sh\s|\bhermes\s+chat\b/.test(line))) {
     throw new Error("Stop legacy FORCE workers and Hermes sessions before recovering ownerless locks.");
   }
   const dir = join(home, "worker-state", project);

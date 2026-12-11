@@ -26,6 +26,7 @@ jobs:
       - run: corepack pnpm@9.15.9 build
         working-directory: dashboard
       - run: corepack pnpm@9.15.9 test
+      - run: corepack pnpm@9.15.9 pack:release
   secrets:
     runs-on: ubuntu-latest
     steps:

@@ -166,11 +166,14 @@ function runWorkerEffort(home: string, runId: string): string | null {
     if (config?.laneProtocol !== "domain-v1") return null;
 
     // Older runs copied their worker and its settings into the run directory.
-    const worker = readFileInside(home, join(dir, "plan-tools/runtime/worker.ts"), 32 * 1024);
+    // Runs started by a checkout copy .ts files, runs from the package copy .js.
+    const either = (path: string) => readFileInside(home, join(dir, path + ".ts"), 32 * 1024)
+      ?? readFileInside(home, join(dir, path + ".js"), 32 * 1024);
+    const worker = either("plan-tools/runtime/worker");
     const literal = worker?.match(/"--reasoning", "([a-z]+)"/);
     if (literal) return literal[1];
     if (worker?.includes('"--reasoning", REASONING')) {
-      const lanes = readFileInside(home, join(dir, "plan-tools/src/core/workerLanes.ts"), 32 * 1024);
+      const lanes = either("plan-tools/src/core/workerLanes");
       return lanes?.match(/^export const REASONING = "([a-z]+)";$/m)?.[1] ?? null;
     }
   } catch { /* Launch metadata is unavailable. */ }

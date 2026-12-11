@@ -30,6 +30,6 @@ against a malicious or malfunctioning agent, which runs with your permissions.
 - Container mode is experimental, has no workers and does not restrict egress by default.
 - Orchestrator models are fixed in code; workers support only Hermes with OpenCode Go.
 - Developed on macOS. The test suite passes on Linux; no live agent run has been done there.
-- `npm install -g` does not work, because Node will not strip types under `node_modules`.
+- Not published to npm; install from a locally built package.
 - Claude Code does not report the applied effort level.
 - Redaction covers known secrets and patterns, not every possible secret.

@@ -97,7 +97,7 @@ function cpuPercent(): number | null {
 
 /** Process groups the dashboard shows. Order matters: first match wins. */
 export const PROCESS_GROUPS: [string, RegExp][] = [
-  ["worker", /plan-tools\/runtime\/worker\.ts|\/bin\/ds\b|\bds -\s*$/],
+  ["worker", /plan-tools\/runtime\/worker\.[jt]s|\/bin\/ds\b|\bds -\s*$/],
   ["hermes", /\bhermes(?:-agent)?\b/],
   ["codex", /\bcodex\b/],
   ["claude", /(?:^|\/)claude(?:\s|$)|claude-code|@anthropic-ai\/claude/],
