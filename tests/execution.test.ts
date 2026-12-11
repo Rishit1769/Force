@@ -6,19 +6,25 @@ import { join } from "node:path";
 import { executionMode, loadConfig } from "../src/core/config.ts";
 import { filterEnv, secretValues } from "../src/core/env.ts";
 import { buildRedactor } from "../src/core/redact.ts";
+import { cmdModes } from "../src/cli/modes.ts";
 import { logRedactor } from "../src/core/collectors/logs.ts";
 
-function withHome(fn: (home: string) => void): void {
+function withHome(fn: (home: string) => unknown): void | Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "force-config-"));
   const previous = process.env.FORCE_HOME;
   process.env.FORCE_HOME = home;
-  try {
-    fn(home);
-  } finally {
+  const restore = () => {
     if (previous === undefined) delete process.env.FORCE_HOME;
     else process.env.FORCE_HOME = previous;
     rmSync(home, { recursive: true, force: true });
+  };
+  let result: unknown;
+  try {
+    result = fn(home);
+  } finally {
+    if (!(result instanceof Promise)) restore();
   }
+  if (result instanceof Promise) return result.then(() => undefined).finally(restore);
 }
 
 test("a new user gets checked mode, no web tools and nothing forwarded", () => withHome(() => {
@@ -72,5 +78,16 @@ test("the dashboard log redactor covers credentials from its own environment", (
     assert.equal(logRedactor(home)("saw invented-dashboard-token"), "saw [REDACTED]");
   } finally {
     delete process.env.FORCE_TEST_API_TOKEN;
+  }
+}));
+
+test("force modes explains every mode and reports the current settings", () => withHome(async home => {
+  writeFileSync(join(home, "config.json"), JSON.stringify({ execution: { mode: "unattended" } }));
+  let out = "";
+  const io = { stdout: { write: (text: string) => { out += text; return true; } }, stderr: { write: () => true },
+    stdinIsTTY: false, stdoutIsTTY: false, readLine: async () => "", env: {}, cwd: home };
+  assert.equal(await cmdModes([], io), 0);
+  for (const text of ["checked", "unattended", "container", "not supported", "SSH keys", "unattended (config.json)", "web tools:  off"]) {
+    assert.ok(out.includes(text), text);
   }
 }));

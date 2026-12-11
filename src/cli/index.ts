@@ -18,6 +18,7 @@ Commands:
   recover-worker  Inspect or recover named worker locks (dry-run by default)
   dashboard   Open the local dashboard (http://127.0.0.1:4777)
   container   'container build' creates the image for container mode (experimental)
+  modes       Explain execution modes, their risks and your current settings
 
 Run options (claude, codex):
   --checked      Claude Code permission checks, no workers (default; not for codex)

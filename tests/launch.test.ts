@@ -781,3 +781,15 @@ test("the run keeps a copy of the chosen workflow and records its hash", async (
     ctx.restore();
   }
 });
+
+test("an unknown run option is refused instead of ignored", async () => {
+  const ctx = setup();
+  try {
+    const r = await launch(ctx, "claude", ["--yolo"], { skipSpawn: true });
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /Unknown option: --yolo.*force modes/);
+    assert.equal(r.spawned.length, 0);
+  } finally {
+    ctx.restore();
+  }
+});

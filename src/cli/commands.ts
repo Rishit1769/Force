@@ -5,6 +5,7 @@ import { cmdRecoverWorker } from "./recoverWorker.ts";
 import { cmdDashboard } from "./dashboard.ts";
 import { cmdLaunch, defaultLaunchIo } from "./launch.ts";
 import { cmdContainer, runInContainer, wantsContainer } from "./container.ts";
+import { cmdModes } from "./modes.ts";
 import type { Orchestrator } from "../core/registry.ts";
 
 export type CommandFn = (args: string[]) => Promise<number>;
@@ -25,4 +26,5 @@ export const COMMANDS: Record<string, CommandFn> = {
   "recover-worker": cmdRecoverWorker,
   dashboard: cmdDashboard,
   container: (args) => cmdContainer(args),
+  modes: (args) => cmdModes(args),
 };

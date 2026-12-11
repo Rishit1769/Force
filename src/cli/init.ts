@@ -269,6 +269,7 @@ export async function cmdInit(args: string[], io: CliIo = defaultIo()): Promise<
       say(io, `Already initialized: ${name} (${after.state})`);
     } else {
       say(io, `Initialized ${name} (${after.state})`);
+      if (existing === undefined) say(io, "Runs use checked mode (no workers) unless you choose another. See 'force modes'.");
     }
     return 0;
   } finally {

@@ -53,6 +53,7 @@ const GUARDIAN_MS = 10_000;
 const KILL_GRACE_MS = 10_000;
 const VERIFY_TIMEOUT_MS = 30 * 60 * 1000;
 const USAGE_TIMEOUT_MS = 20_000;
+const RUN_OPTIONS = ["--checked", "--unattended", "--container", "--fresh", "--yes"];
 
 const MODELS: Record<Orchestrator, string> = {
   claude: "claude-opus-5-5",
@@ -227,6 +228,11 @@ function clip(value: string, max: number): string {
  * global host workers, persistent plans and independent verification.
  */
 export async function cmdLaunch(orch: Orchestrator, args: string[], io: LaunchIo): Promise<number> {
+  const unknown = args.find((arg) => !RUN_OPTIONS.includes(arg));
+  if (unknown !== undefined) {
+    io.stderr.write(`Unknown option: ${unknown}. Options: ${RUN_OPTIONS.join(" ")}. Run 'force modes' for execution modes.\n`);
+    return 2;
+  }
   const maxCorrectionRuns = 2;
   let nextArgs = args;
   for (let attempt = 0; attempt <= maxCorrectionRuns; attempt++) {
@@ -303,7 +309,8 @@ async function launchOnce(
     lockProject = id;
     if (mode === "checked" && orch === "codex") {
       warn("Checked mode is not supported for Codex: its workspace sandbox blocks Git commits, which FORCE requires.\n" +
-        "Use 'force claude', or opt in with 'force codex --unattended' or 'force codex --container'.");
+        "Use 'force claude', or opt in with 'force codex --unattended' or 'force codex --container'.\n" +
+        "Run 'force modes' to compare them.");
       return 3;
     }
 
@@ -481,6 +488,9 @@ async function launchOnce(
       return 3;
     }
     say(`Workflow: ${workflow.path} (${workflow.source}).`);
+    if (!delegation && config.webTools) {
+      say("Note: workers.webTools has no effect because this run has no workers.");
+    }
     if (delegation) {
       say("Execution: UNATTENDED on this host. Permission checks are bypassed and nothing is sandboxed.");
       say(`Workers: project domain lanes → Hermes → DeepSeek V4.1 Flash (${configuredWorkerEffort}).`);
@@ -488,7 +498,7 @@ async function launchOnce(
       say("Execution: unattended without workers.");
     } else {
       say("Execution: CHECKED. Claude Code permission checks apply and workers are disabled. " +
-        "For unattended runs with workers, pass --unattended or set execution.mode in " + join(home, "config.json") + ".");
+        "For multi-agent runs, read 'force modes' first, then pass --unattended.");
     }
 
     // ---- 13. prompt ------------------------------------------------------
@@ -977,6 +987,9 @@ async function launchOnce(
     const reason = reg.getProject(id)?.blockReason;
     if (final === "interrupted" && !signalled) say("Work remains; continuing from the persistent plan.");
     say(`Final state: ${final}${reason ? " — " + redact(reason) : ""}`);
+    if (mode === "checked" && denialTool !== null && final === "blocked") {
+      say(`Claude Code denied ${denialTool}. Add a narrow allow rule to ~/.claude/settings.json, or see 'force modes'.`);
+    }
     const recoverable = /timeout|timed out|temporar|rate.limit|retry|connection|HTTP 5|failed test|tests failed|git.*(?:denied|lock)|index.lock/i.test(reason ?? "");
     if (final === "blocked" && contention) return WORKER_LOCK_BLOCKED_EXIT;
     return final === "completed" ? 0 : final === "failed" && sessionUnavailable ? "restart_session" : retryVerification ? "repair_verification" :
