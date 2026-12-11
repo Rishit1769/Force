@@ -303,7 +303,9 @@ async function launchOnce(
     // ---- 1. registration -------------------------------------------------
     const registered = reg.getProjectByPath(repo) ?? reg.getProject(projectId(repo));
     if (registered === undefined) {
-      warn("Run force init first.");
+      warn(io.env.FORCE_CONTAINER === "1"
+        ? "Run force init --container first. Container runs keep their own approval and state."
+        : "Run force init first.");
       return 3;
     }
     const id = registered.id;
