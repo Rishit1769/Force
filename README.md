@@ -195,3 +195,7 @@ pnpm test           # build the dashboard first; one test serves its output
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[Apache-2.0](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
