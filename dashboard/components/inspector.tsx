@@ -21,9 +21,9 @@ function AttemptList({ attempts, now }: { attempts: Attempt[]; now: number }) {
 }
 
 export function Inspector(): React.ReactElement {
-  const { selection, tasks, execution, locks, activity, project, detail } = useStore();
+  const { selection, tasks, execution, locks, activity, project, detail, connection } = useStore();
   const all = execution?.attempts ?? [];
-  const now = useNow(all.some(a => a.running));
+  const now = useNow(connection !== "disconnected" && all.some(a => a.running));
   const task = selection?.kind === "task" ? tasks.find(t => t.id === selection.id) : undefined;
   const attempt = selection?.kind === "attempt" ? all.find(a => a.id === selection.id) : undefined;
   const lease = selection?.kind === "lock" ? locks?.leases.find(l => l.name === selection.id) : undefined;

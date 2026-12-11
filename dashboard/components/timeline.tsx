@@ -11,8 +11,9 @@ const MAX_WIDTH = 120_000;
 const LEGEND: Status[] = ["completed", "unverified", "running", "recovery", "failed", "interrupted", "waiting"];
 
 export function Timeline(): React.ReactElement {
-  const { attempts, tasks, activity, runId, runs, execution, selection, select, prefs, setPrefs, loading, project } = useStore();
-  const now = useNow(attempts.some(a => a.running) || runs.some(r => r.id === runId && r.endedAt === null));
+  const { attempts, tasks, activity, runId, runs, execution, selection, select, prefs, setPrefs, loading, project, connection } = useStore();
+  // Without a connection nothing new is known, so elapsed time stops advancing.
+  const now = useNow(connection !== "disconnected" && (attempts.some(a => a.running) || runs.some(r => r.id === runId && r.endedAt === null)));
   const scroller = useRef<HTMLDivElement>(null);
   const auto = useRef(false);
   const [view, setView] = useState({ left: 0, width: 800 });
@@ -110,7 +111,7 @@ export function Timeline(): React.ReactElement {
                           aria-current={(selection?.kind === "attempt" && selection.id === block.attempt.id) || (selection?.kind === "task" && selection.id.toUpperCase() === block.attempt.task)}
                           style={{ left, width: size }} title={`${label} · ${STATUS_LABEL[block.status]} · ${length}`}
                           onClick={() => { select({ kind: "attempt", id: block.attempt.id }); if (!prefs.inspectorOpen) setPrefs({ inspectorOpen: true }); }}>
-                          <b>{label} · {tasks.find(t => t.id.toUpperCase() === block.attempt.task)?.description ?? ""}</b><span>{length}</span>
+                          <b>{[label, tasks.find(t => t.id.toUpperCase() === block.attempt.task)?.description].filter(Boolean).join(" · ")}</b><span>{length}</span>
                         </button>
                       );
                     })}

@@ -10,10 +10,10 @@ import { attemptStatus, parseLogLine } from "@/lib/model";
 import type { Attempt, LogContent } from "@/lib/types";
 
 export default function Page(): React.ReactElement {
-  const { project, tasks, execution, activity, selection, select, prefs, setPrefs, loading } = useStore();
+  const { project, tasks, execution, activity, selection, select, prefs, setPrefs, loading, connection } = useStore();
   const row = useSelectRow();
   const all = execution?.attempts ?? [];
-  const now = useNow(all.some(a => a.running));
+  const now = useNow(connection !== "disconnected" && all.some(a => a.running));
   const [follow, setFollow] = useState(true);
 
   // The task being inspected survives selecting a log line or lock in the side panel.

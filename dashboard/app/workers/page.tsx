@@ -14,10 +14,10 @@ const COLUMNS: { label: string; key?: Key }[] = [
 ];
 
 export default function Page(): React.ReactElement {
-  const { execution, locks, tasks, loading } = useStore();
+  const { execution, locks, tasks, loading, connection } = useStore();
   const row = useSelectRow();
   const all = execution?.attempts ?? [];
-  const now = useNow(all.some(a => a.running));
+  const now = useNow(connection !== "disconnected" && all.some(a => a.running));
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<Status | "">("");
   const [lane, setLane] = useState("");
