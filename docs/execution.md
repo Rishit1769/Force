@@ -23,13 +23,27 @@ allowed. Anything else, including running tests, follows the permission rules in
 your own Claude Code settings; a denied call is reported as blocked. Add narrow
 allow rules there if the agent should run your test command.
 
-Workers are disabled because Hermes decides its own approvals and FORCE cannot
-apply Claude Code's checks to it. Verification commands are written by the agent
+Workers are disabled; see [why checked mode has no workers](#why-checked-mode-has-no-workers). Verification commands are written by the agent
 and run by FORCE itself, so each one is shown and needs `y` at a terminal.
 Without a terminal the run ends blocked.
 
 Git hooks and your test tooling still run as you. This mode narrows what happens
 without your consent; it does not contain it.
+
+Run `force modes` for a summary with your current settings.
+
+#### Why checked mode has no workers
+
+FORCE's workers are Hermes processes. Run headless, Hermes applies its own
+approval settings: it gates commands that match its dangerous-command patterns,
+not each tool call, and does not gate ordinary file writes. FORCE cannot make it
+enforce Claude Code's permission rules, so starting workers in checked mode
+would run unchecked agents under a mode that promises checks. The Codex sandbox
+is no substitute: it blocks the process inspection FORCE's worker locks need.
+Claude Code's own subagents do inherit the session's permission mode and could
+be a route to delegation in checked mode; this has not been built or verified.
+
+#### Codex
 
 Checked mode is not available for Codex: its workspace sandbox does not allow
 writes to `.git`, and FORCE requires commits.
@@ -123,7 +137,9 @@ have their own terms. Do not redistribute it.
 
 What the container gets:
 
-- the repository at `/workspace`, with `.git/hooks` and `.git/config` read-only;
+- the repository at `/workspace`, **writable**, including history under `.git`;
+- `.git` as its own mount, with `.git/hooks` and `.git/config` read-only, so they
+  cannot be renamed aside;
 - `~/.force/containers/<project-id>/` for FORCE state and the agent's home;
 - your user ID, no capabilities, `no-new-privileges`, a read-only root
   filesystem, and limits of 512 processes, 4 GB and 2 CPUs by default;
@@ -133,21 +149,50 @@ What the container gets:
 Limits:
 
 - **No workers.** The image does not include Hermes.
-- **Network is open** on the default `bridge`. `container.network` can name a
-  Docker network that restricts egress, or `none`, which also blocks the model
-  API. `host` is refused.
-- A hostile agent can move `.git` aside and replace it. FORCE compares `.git`,
-  its config and hooks after the run and warns; inspect before using Git.
+- **Network is open** by default; see [network policy](#network-policy).
+- The read-only mounts protect against editing hooks and config. They are not a
+  security boundary: the agent can still rewrite commits and branches, edit
+  submodule Git directories, or add files your tools execute. FORCE compares the
+  main hooks and config after each run and warns if they differ.
 - Anything written to the repository can run on your host later, for example a
   package script. Review changes before running them.
+- The credentials you pass in are readable by the agent, which can use them and,
+  with network access, send them elsewhere.
+- Containers share the Docker VM's kernel. This is not a defence against a
+  kernel or runtime escape.
 - Host credential stores such as the macOS keychain are not available, so use an
   API key or token.
 - The dashboard does not show container runs.
 - Linked worktrees and submodules are not supported.
 
-Verified with real Docker: the mount, privilege and limit restrictions, `init`,
-`status`, and a launch up to the agent's login prompt, and the test suite on
-Linux. No agent has completed a task in this mode yet, which is why it is marked
+### Network policy
+
+| `container.network` | `claude` and `codex` runs can reach |
+|---|---|
+| `bridge` (default) | anything the Docker VM can, including host services |
+| `provider` | HTTPS to the model provider's hosts and `container.allowHosts` only |
+| `none` | nothing, so the model API is unreachable |
+| another Docker network name | whatever you configured on it |
+
+`host` is refused. `init` and `status` get no network.
+
+Under `provider` the agent sits on an internal Docker network and its only way
+out is a small CONNECT proxy that accepts port 443 on listed hostnames:
+`api.anthropic.com` for Claude Code; `api.openai.com`, `chatgpt.com` and
+`auth.openai.com` for Codex; plus the host of `ANTHROPIC_BASE_URL` or
+`OPENAI_BASE_URL`. Package registries are blocked unless you add them:
+
+```json
+{ "container": { "network": "provider", "allowHosts": ["registry.npmjs.org"] } }
+```
+
+An allowed host is still a place data can be sent. The proxy does not inspect
+traffic.
+
+Verified with real Docker: the mount, privilege and limit restrictions, the
+refused `.git` rename, `init`, `status`, launches of both CLIs through the
+`provider` policy as far as the provider rejecting an invalid key, and the test
+suite on Linux. No agent has completed a task in this mode yet, which is why it is marked
 experimental.
 
 ### Why Docker isolation was removed before
