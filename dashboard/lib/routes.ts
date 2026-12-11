@@ -1,3 +1,4 @@
-export function projectCommandHref(id: string): string {
-  return `/projects/command?id=${encodeURIComponent(id)}`;
-}
+/** The workstation screens, in activity-bar order. Tests read this list too. */
+export const SCREENS = [
+  { href: "/", label: "Execution timeline" },
+] as const;

@@ -3,34 +3,19 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SCREENS } from "../dashboard/lib/routes.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = join(ROOT, "dashboard", "out");
 
-/** One static-export page per dashboard route (Overview is `index`). */
-const PAGES = [
-  "index",
-  "projects",
-  "projects/command",
-  "orchestrators",
-  "workers",
-  "lanes",
-  "tasks",
-  "logs",
-  "git",
-  "tests",
-  "usage",
-  "blockers",
-  "system",
-] as const;
+/** One static-export page per workstation screen (`/` is `index`). */
+const PAGES = SCREENS.map(screen => screen.href.slice(1) || "index");
 
 test("dashboard static export: one html file per page", (t) => {
   if (!existsSync(OUT)) {
     t.skip("dashboard/out missing — run `pnpm -C dashboard build` first, then re-run this test");
     return;
   }
-
-  assert.equal(PAGES.length, 13, "dashboard is a 13-page UI");
 
   const missing: string[] = [];
   const tiny: string[] = [];

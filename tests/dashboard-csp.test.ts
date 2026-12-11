@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/server/api.ts";
 import { loadDashboardBuild, htmlPolicy } from "../src/server/dashboardBuild.ts";
+import { SCREENS } from "../dashboard/lib/routes.ts";
 
 function compatible(html: string, policy: string): void {
   const scriptPolicy = policy.split(";").find(p => p.trim().startsWith("script-src "))!;
@@ -28,11 +29,11 @@ async function start(t: { after: (fn: () => Promise<void>) => void }, dir: strin
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-test("served production HTML permits every hydration script on all 13 routes", async t => {
+test("served production HTML permits every hydration script on every workstation screen", async t => {
   const home = mkdtempSync(join(tmpdir(), "force-csp-"));
   t.after(async () => { rmSync(home, { recursive: true, force: true }); });
   const base = await start(t, resolve("dashboard/out"), home);
-  for (const path of ["/", "/projects", "/projects/command", "/orchestrators", "/workers", "/lanes", "/tasks", "/logs", "/git", "/tests", "/usage", "/blockers", "/system"]) {
+  for (const { href: path } of SCREENS) {
     const response = await fetch(base + path);
     assert.equal(response.status, 200);
     const html = await response.text();
