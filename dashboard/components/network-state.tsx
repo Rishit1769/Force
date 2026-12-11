@@ -112,7 +112,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }): Re
     const traced = new Set(recorded.map(t => t.attempt));
     const live = attempts.filter(a => a.running && !traced.has(a.id)).flatMap(a =>
       (agentFor(activity?.workers ?? [], a, activity?.run?.id ?? null)?.history ?? []).flatMap(h =>
-        h.at === null ? [] : [{ attempt: a.id, at: h.at, kind: h.kind, text: h.text, failed: h.status === "failed" }]));
+        h.at === null || h.at < a.started ? [] : [{ attempt: a.id, at: h.at, kind: h.kind, text: h.text, failed: h.status === "failed" }]));
     return [...recorded, ...live];
   }, [records.data, attempts, activity]);
 

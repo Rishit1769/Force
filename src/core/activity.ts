@@ -365,6 +365,8 @@ export interface WorkerTrace {
   next: string | null;
   report: string | null;
   lastAt: string | null;
+  /** The session had at least as many messages as the limit, so older ones may be missing. */
+  capped?: boolean;
 }
 
 function epochIso(value: unknown): string | null {
@@ -482,7 +484,7 @@ export class HermesReader {
           report = row.content.trim();
         }
       }
-      return { actions, next, report: report === null ? null : clip(report, 1200), lastAt };
+      return { actions, next, report: report === null ? null : clip(report, 1200), lastAt, capped: rows.length === limit };
     } catch {
       return empty;
     }

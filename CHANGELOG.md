@@ -22,9 +22,10 @@ First public version.
   `~/.force/workflow.md` overrides.
 - The earlier per-worker Docker isolation was removed before this release.
 
-Known limits: no complete run with real agents has been repeated for this
-release, the dashboard has been checked with seeded data in Chromium only, and
-container mode is experimental.
+Known limits: the command network has been tested with Claude Code records only as
+fixtures and has not been watched during a live run, no complete run with real
+agents has been repeated for this release, the dashboard has been checked with
+seeded data in Chromium only, and container mode is experimental.
 
 Private notes, agent logs, a package cache and a third-party image were removed
 from the history before publication, so commit hashes differ from the original

@@ -46,7 +46,7 @@ export function NetworkStream(): React.ReactElement {
   return (
     <>
       <div className="tabs"><b className="net-tab">Execution event stream</b><span className="dim mono">{visible.length} events · newest first
-        {records?.truncated ? " · tool calls limited" : ""}{records?.untimed ? ` · ${records.untimed} untimed tool calls left out` : ""}{recordsError ? " · tool calls unavailable: " + recordsError : ""}</span></div>
+        {records?.truncated ? " · tool calls limited" : ""}{records?.capped ? ` · older tool calls not loaded for ${records.capped} attempts` : ""}{records?.untimed ? ` · ${records.untimed} untimed tool calls left out` : ""}{recordsError ? " · tool calls unavailable: " + recordsError : ""}</span></div>
       <div className="logview">
         {visible.length === 0 && <Empty>No event recorded up to this time.</Empty>}
         {visible.slice(-200).reverse().map(event => (
@@ -138,7 +138,7 @@ export function NetworkInspector(): React.ReactElement {
                 <Row label="Dispatches">{own.filter(e => e.direction === "down").length}</Row>
                 <Row label="Completion reports">{own.filter(e => e.type === "report").length}</Row>
                 <Row label="Failures">{own.filter(e => e.type === "failure").length}</Row>
-                <Row label="Report reads">{records ? readsOf(lane.attempts) + " in this run (not timed)" : null}</Row>
+                <Row label="Report reads">{records ? readsOf(lane.attempts) + (records.readsPartial ? " or more (long log)" : " in this run") + " · not timed" : null}</Row>
                 <Row label="Transport">brief file → worker process → output file</Row>
               </dl>
               <section className="group"><h3>Events on this connection</h3><Events events={own} /></section>

@@ -87,4 +87,8 @@ export interface NetworkRecords {
   truncated: boolean;
   /** Worker tool calls whose record has no timestamp. */
   untimed: number;
+  /** Attempts whose session had more messages than were read. */
+  capped: number;
+  /** Report reads were counted from only the latest part of a long event log. */
+  readsPartial: boolean;
 }

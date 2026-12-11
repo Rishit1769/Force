@@ -79,6 +79,8 @@ export function Network(): React.ReactElement {
   const fit = Math.max(MIN_ZOOM, Math.min(1.15, (size.width - 16) / (layout.halfWidth * 2), (size.height - 24) / (layout.halfHeight * 2)));
   const zoom = view.zoom ?? fit;
   const ox = size.width / 2 + view.x, oy = size.height / 2 + view.y;
+  // The minimap is for finding what is off screen; otherwise it only covers nodes.
+  const overflowing = layout.halfWidth * zoom > size.width / 2 - Math.abs(view.x) || layout.halfHeight * zoom > size.height / 2 - Math.abs(view.y);
   const zoomBy = (factor: number) => setView(v => ({ ...v, zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, (v.zoom ?? fit) * factor)) }));
 
   const run = runs.find(r => r.id === runId);
@@ -203,11 +205,11 @@ export function Network(): React.ReactElement {
               <span>{Math.round(zoom * 100)}%</span>
               <button type="button" aria-label="Zoom in" onClick={() => zoomBy(1.2)}>+</button>
             </div>
-            <svg className="net-mini" aria-hidden="true" viewBox={`${-layout.halfWidth} ${-layout.halfHeight} ${layout.halfWidth * 2} ${layout.halfHeight * 2}`}>
+            {overflowing && <svg className="net-mini" aria-hidden="true" viewBox={`${-layout.halfWidth} ${-layout.halfHeight} ${layout.halfWidth * 2} ${layout.halfHeight * 2}`}>
               <rect x={-BOX.orch / 2} y={-50} width={BOX.orch} height={100} className="net-mini-orch" />
               {layout.nodes.map(node => <rect key={node.lane} x={node.x} y={node.y} width={BOX.width} height={node.height} data-status={lanes.find(l => l.name === node.lane)!.status} />)}
               <rect className="net-mini-view" x={-ox / zoom} y={-oy / zoom} width={size.width / zoom} height={size.height / zoom} />
-            </svg>
+            </svg>}
           </div>
 
           <div className="net-playback">
@@ -231,7 +233,7 @@ export function Network(): React.ReactElement {
               {lanes.flatMap((lane, row) => lane.attempts.map(a => {
                 const start = Date.parse(a.started);
                 const end = a.running ? range.end : start + (a.durationMs ?? 0);
-                return <span key={a.id} className="net-bar" data-status={start > time ? "waiting" : a.running ? "running" : a.exit === null ? "interrupted" : a.exit !== 0 && end <= time ? "failed" : "unverified"}
+                return <span key={a.id} className="net-bar" data-status={start > time ? "waiting" : a.running || end > time ? "running" : a.exit === null ? "interrupted" : a.exit !== 0 ? "failed" : "unverified"}
                   style={{ left: left(start), width: Math.max(0.3, (end - start) / total * 100) + "%", top: 5 + row * (34 / lanes.length) }} />;
               }))}
               <span className="net-head" style={{ left: left(time) }} />

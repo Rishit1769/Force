@@ -2,6 +2,15 @@
 
 Orchestration infrastructure for autonomous coding agents. FORCE takes an approved specification, runs Claude Code or Codex headless as the orchestrator, has them delegate implementation to worker agents, and records completion only after its own checks pass against a committed revision. A local read-only dashboard shows what every agent is doing.
 
+![Command network: the orchestrator surrounded by one node per worker lane, with an event stream and inspector](docs/images/command-network.png)
+
+**Command Network** places the orchestrator among its worker lanes and replays a
+run from FORCE's records: dispatches, tool calls, reports and failures. Solid
+lines are recorded dispatches; dashed lines are inferred from the plan. Shown with
+seeded data for a fictional project. Claude Code compatibility of this screen has
+only been tested with fixtures, and its behaviour during a live run is
+unverified. [How to read it](docs/dashboard.md#command-network).
+
 > [!WARNING]
 > **FORCE does not sandbox agents on your machine.** By default Claude Code keeps its permission checks and FORCE starts no workers. The full multi-agent workflow needs `--unattended`, which bypasses those checks: agents then act as your user, with access to your files, credentials and network. See [SECURITY.md](SECURITY.md) and [execution modes](docs/execution.md).
 
@@ -11,15 +20,14 @@ Orchestration infrastructure for autonomous coding agents. FORCE takes an approv
 |---|---|
 | Install from a built package, `init`, `status`, instruction files, dashboard | Tested on macOS and Linux |
 | Locks, recovery, plans, verification, environment filtering | Covered by the test suite, which uses stand-ins for the agents |
-| Dashboard | Tested against seeded data in headless Chromium only |
+| Dashboard | Tested in headless Chromium only, with seeded data |
+| Command network | Replay also checked against recorded Codex runs. Claude Code: **fixture-tested only**. Live runs: **unverified** |
 | Complete runs with real Claude Code, Codex and Hermes agents | **Not repeated for this release** |
 | Container mode and its `provider` network policy | **Experimental** |
 
 ## Execution workstation
 
 `force dashboard` serves a read-only workstation with eight screens.
-
-![Command network: the orchestrator surrounded by one node per worker lane, with an event stream and inspector](docs/images/command-network.png)
 
 ![Execution timeline with one lane per worker domain and the selected attempt's details](docs/images/workstation.png)
 

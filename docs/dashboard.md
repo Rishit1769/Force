@@ -44,6 +44,11 @@ The orchestrator sits in the centre, with one node per worker lane of the
 selected run. Select a node, a line, a packet or an event row to inspect it; drag
 to pan, scroll to zoom. Replay and the scrubber show the run at an earlier time.
 
+**What has been verified.** The screen has been checked in headless Chromium with
+seeded data, and its replay against recorded Codex runs. Claude Code
+compatibility has only been fixture-tested. Behaviour while a run is live has not
+been verified.
+
 **Observed and inferred.** Solid lines are recorded dispatches between the
 orchestrator and a lane. Workers cannot message each other. Dashed lines tagged
 "inferred" come from the plan's phase dependencies, appear for the selected lane,
@@ -60,8 +65,10 @@ from the registry. What has no time is not given one:
   completed only from the time of FORCE's completion receipt. The latest view
   shows the current record, labelled "current records".
 - Worker tool calls without a timestamp are left out and counted.
-- At most the latest 40 session messages are read for each attempt, for at most
-  60 attempts of a run.
+- At most the latest 500 session messages are read for each attempt, for at most
+  60 attempts of a run. The event stream says when either limit was reached.
+- Report reads are counted from the latest 2 MB of orchestrator events. A longer
+  log gives a lower bound, which is labelled.
 
 ## API
 
