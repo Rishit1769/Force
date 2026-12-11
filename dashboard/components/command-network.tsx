@@ -41,7 +41,7 @@ const NodeCard = memo(function NodeCard({ data, selected }: NodeProps<AgentNode>
   const token = agent.tokens;
   const RoleIcon = agent.role === "orchestrator" ? Sparkles : Bot;
   return (
-    <div className="cc-node" data-role={agent.role} data-selected={selected} data-state={status === "active" ? agent.liveness : status} aria-label={agent.name}>
+    <div className="cc-node" data-role={agent.role} data-selected={selected} data-state={status === "active" ? (agent.liveness === "initializing" ? "Awaiting First Event" : agent.liveness) : status} aria-label={agent.name}>
       <Handle type="target" position={Position.Top} isConnectable={false} />
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
       {pulse && <span key={pulse.id} className="cc-node-pulse" style={{ borderColor: colors[pulse.kind] }} />}
@@ -49,7 +49,7 @@ const NodeCard = memo(function NodeCard({ data, selected }: NodeProps<AgentNode>
         <span className="flex items-center gap-1.5"><RoleIcon size={13} aria-hidden="true" />{agent.role}</span>
         <span className="flex items-center gap-1.5">
           {agent.liveness === "active" && status === "active" && <span className="live-dot size-1.5 rounded-full bg-current" aria-hidden="true" />}
-          {status === "active" ? agent.liveness : status}
+          {status === "active" ? (agent.liveness === "initializing" ? "Awaiting First Event" : agent.liveness) : status}
         </span>
       </p>
       <strong className="block truncate text-sm" title={agent.model ?? agent.name}>{agent.model ?? agent.name}</strong>

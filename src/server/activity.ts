@@ -293,7 +293,7 @@ function buildProject(
     const finished = out !== null && out.exit !== null;
     const lastEventAt = finished ? out!.mtime : wtrace.lastAt ?? session?.endedAt ?? null;
     const sessionFinished = session?.endedAt != null;
-    const live_ = liveness({ processAlive: record !== null ? true : (finished || sessionFinished ? null : false), finished: finished || sessionFinished, lastEventMs: lastEventAt === null ? null : Date.parse(lastEventAt), nowMs });
+    const live_ = liveness({ processAlive: record !== null ? true : (finished || sessionFinished ? null : false), finished: finished || sessionFinished, lastEventMs: lastEventAt === null ? null : Date.parse(lastEventAt), startedMs: Date.parse(workerStart ?? ""), nowMs });
     const latest = wtrace.actions.at(-1) ?? null;
     let state: ActivityKind;
     // A worker's own EXIT=0 is a claim; only a verified plan task is "completed".
@@ -364,7 +364,7 @@ function buildProject(
   const runningAction = lastOf(actions, (a) => a.status === "running");
   const lastDone = lastOf(actions, (a) => a.status === "ok" || a.status === "failed" || a.kind === "message");
   const liveChildren = workers.filter((w) => w.liveness !== "finished" && w.liveness !== "disconnected").length;
-  const orchLive = liveness({ processAlive: runEnded ? null : orchAlive, finished: runEnded, lastEventMs: eventsAt === null ? null : Date.parse(eventsAt), nowMs, waitingOnChildren: liveChildren > 0 });
+  const orchLive = liveness({ processAlive: runEnded ? null : orchAlive, finished: runEnded, lastEventMs: eventsAt === null ? null : Date.parse(eventsAt), nowMs, startedMs: Date.parse(run.startedAt), waitingOnChildren: liveChildren > 0 });
   let state: ActivityKind;
   if (runEnded) state = run.endState === "completed" ? "completed" : run.endState === "blocked" ? "blocked" : "idle";
   else if (orchLive === "disconnected") state = "idle";

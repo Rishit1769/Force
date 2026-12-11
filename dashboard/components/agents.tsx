@@ -59,6 +59,7 @@ const LIVENESS: Record<Liveness, { tone: Tone; label: string; hint: string }> = 
   active: { tone: "ok", label: "Active", hint: "observable event in the last 90 s" },
   waiting: { tone: "neutral", label: "Waiting", hint: "no own events; its workers are still running" },
   idle: { tone: "idle", label: "Idle", hint: "no observable event for 90 s – 10 min; process alive" },
+  initializing: { tone: "idle", label: "Awaiting First Event", hint: "waiting for the first recorded event" },
   stalled: { tone: "warn", label: "Stalled", hint: "no observable event for over 10 min; process alive" },
   disconnected: { tone: "bad", label: "Interrupted", hint: "process gone without a recorded end" },
   finished: { tone: "neutral", label: "Ended", hint: "run or worker ended (see status)" },

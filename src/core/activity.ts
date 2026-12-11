@@ -66,7 +66,7 @@ export interface Action {
   launchedBrief?: string;
 }
 
-export type Liveness = "active" | "waiting" | "idle" | "stalled" | "disconnected" | "finished";
+export type Liveness = "initializing" | "active" | "waiting" | "idle" | "stalled" | "disconnected" | "finished";
 
 export interface Tokens {
   input: number | null;
@@ -563,12 +563,16 @@ export function liveness(args: {
   finished: boolean;
   lastEventMs: number | null;
   nowMs: number;
+  startedMs?: number;
   waitingOnChildren?: boolean;
 }): Liveness {
   if (args.finished) return "finished";
   if (args.processAlive === false) return "disconnected";
-  const age = args.lastEventMs === null ? Number.POSITIVE_INFINITY : args.nowMs - args.lastEventMs;
+  const hasEvent = Number.isFinite(args.lastEventMs);
+  const age = hasEvent ? args.nowMs - args.lastEventMs! :
+    Number.isFinite(args.startedMs) ? args.nowMs - args.startedMs! : 0;
   if (args.waitingOnChildren === true && age >= ACTIVE_MS) return "waiting";
+  if (!hasEvent && age < STALLED_MS) return "initializing";
   if (age < ACTIVE_MS) return "active";
   if (age < STALLED_MS) return "idle";
   return "stalled";

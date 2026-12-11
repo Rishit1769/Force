@@ -132,6 +132,18 @@ test("liveness distinguishes active, waiting, idle, stalled, disconnected and fi
   assert.equal(liveness({ processAlive: false, finished: true, lastEventMs: null, nowMs: now }), "finished");
 });
 
+test("missing or invalid event timestamps use launch age without changing stall thresholds", () => {
+  const nowMs = 10_000_000;
+  for (const lastEventMs of [null, NaN]) {
+    for (const age of [21_000, 45_000, 65_000, 599_999, 600_000]) {
+      assert.equal(liveness({ processAlive: true, finished: false, lastEventMs, nowMs, startedMs: nowMs - age }),
+        age < 600_000 ? "initializing" : "stalled");
+    }
+  }
+  assert.equal(liveness({ processAlive: true, finished: false, lastEventMs: nowMs - 90_000, nowMs }), "idle");
+  assert.equal(liveness({ processAlive: true, finished: false, lastEventMs: nowMs - 600_000, nowMs }), "stalled");
+});
+
 test("brief helpers extract the goal and match it inside the worker prompt", () => {
   const brief = "# Brief\n\n## Goal\nImplement the canonical message contract for provider adapters.\n\n## Scope\nOnly src/x.\n";
   assert.equal(briefObjective(brief), "Implement the canonical message contract for provider adapters.");
@@ -261,6 +273,9 @@ test("buildActivity assembles parallel, finished, failed and interrupted agents 
   assert.equal(agentStatus(added), "active");
   assert.equal(expanded.workers.filter(worker => agentStatus(worker) === "active").length, 2);
   assert.ok(!interactions(expanded).some(event => event.target === added.id));
+
+  assert.equal(added.liveness, "initializing");
+  assert.equal(added.lastEventAt, null);
 
   const p1 = { id: "P1", description: "First", state: "verified", dependsOn: [], tasks: [] };
   const p2 = { ...p1, id: "P2", dependsOn: ["P1"] };

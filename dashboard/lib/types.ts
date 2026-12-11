@@ -367,7 +367,7 @@ export interface AgentAction {
   launchedBrief?: string;
 }
 
-export type Liveness = "active" | "waiting" | "idle" | "stalled" | "disconnected" | "finished";
+export type Liveness = "initializing" | "active" | "waiting" | "idle" | "stalled" | "disconnected" | "finished";
 export type StageName = "assigned" | "investigation" | "implementation" | "testing" | "review" | "commit" | "completed";
 export interface AgentStage { name: StageName; done: boolean; evidence: string | null }
 export interface AgentTokens {
