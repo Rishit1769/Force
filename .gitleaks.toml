@@ -1,0 +1,10 @@
+[extend]
+useDefault = true
+
+# Invented values used by the redaction and scanning tests.
+[[allowlists]]
+description = "Test fixtures"
+regexTarget = "line"
+paths = ['''^tests/(redact|scan|api|collectors)\.test\.ts$''']
+regexes = ['''abcdefgh12345''', '''Zx9Qw8Er7Ty6Ui5Op4''', '''0123456789ab''', '''eyJzdWIiOiIxMjM0In0''']
+condition = "AND"
