@@ -17,6 +17,9 @@ First public version.
 - Container mode network policy limited to the model provider (`provider`).
 - Installable as a compiled package built with `pnpm pack:release`; not on npm.
 - Allowlisted environments for agents, workers and verification commands.
+- MCP stdio servers for the orchestrator from `mcp.servers` in
+  `~/.force/config.json`; not passed to workers, verification commands or
+  container runs.
 - Worker web and browser tools off unless enabled.
 - Bundled workflow and specification templates, with `FORCE_WORKFLOW` and
   `~/.force/workflow.md` overrides.

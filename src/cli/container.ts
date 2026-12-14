@@ -182,6 +182,9 @@ export async function runInContainer(command: "init" | "claude" | "codex" | "sta
   if (launches) {
     io.stdout.write("Container mode (experimental): permission checks are bypassed inside the container; " +
       "workers are unavailable; network '" + policy + "'.\n");
+    if (Object.keys(config.mcpServers).length > 0) {
+      io.stderr.write("MCP servers in config.json are not passed to container runs.\n");
+    }
   }
   const removeEgress = () => {
     client.query(["rm", "--force", egress.proxy], dockerEnv(io.env));

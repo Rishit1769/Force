@@ -31,6 +31,9 @@ Choose per run with a flag, or set a default:
 
 Worker web and browser tools are off. Enable them only on purpose:
   config.json: { "workers": { "webTools": true } }
+
+MCP servers for the orchestrator (not workers):
+  config.json: { "mcp": { "servers": { "executor": { "command": "executor", "args": ["mcp"] } } } }
 `;
 
 export async function cmdModes(args: string[], io: CliIo = defaultIo()): Promise<number> {
@@ -46,6 +49,7 @@ export async function cmdModes(args: string[], io: CliIo = defaultIo()): Promise
       `  mode:              ${mode} (${source})\n` +
       `  worker web tools:  ${config.webTools ? "on" : "off"}\n` +
       `  forwarded names:   ${config.forward.join(", ") || "none"}\n` +
+      `  mcp servers:       ${Object.keys(config.mcpServers).join(", ") || "none"}\n` +
       `  config file:       ${configPath()}\n`);
     return 0;
   } catch (error) {

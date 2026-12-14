@@ -46,10 +46,24 @@ test("execution mode precedence is flag, environment, config, default", () => wi
 
 test("invalid configuration is refused instead of ignored", () => withHome(home => {
   for (const bad of ["{", '{"executon":{}}', '{"execution":{"mode":"fast"}}', '{"workers":{"webTools":"yes"}}',
-    '{"env":{"forward":["A=B"]}}', '{"container":{"network":"host"}}', '{"container":{"memory":"lots"}}']) {
+    '{"env":{"forward":["A=B"]}}', '{"container":{"network":"host"}}', '{"container":{"memory":"lots"}}',
+    '{"mcp":{"server":{}}}', '{"mcp":{"servers":{"bad name":{"command":"x"}}}}',
+    '{"mcp":{"servers":{"e":{"args":["x"]}}}}', '{"mcp":{"servers":{"e":{"command":"x","args":"y"}}}}',
+    '{"mcp":{"servers":{"e":{"command":"x","url":"y"}}}}']) {
     writeFileSync(join(home, "config.json"), bad);
     assert.throws(() => loadConfig({}), Error, bad);
   }
+}));
+
+test("mcp.servers parses with args defaulting to an empty list", () => withHome(home => {
+  writeFileSync(join(home, "config.json"), JSON.stringify({
+    mcp: { servers: { executor: { command: "executor", args: ["mcp"] }, bare: { command: "tool" } } },
+  }));
+  const config = loadConfig({});
+  assert.deepEqual(config.mcpServers, {
+    executor: { command: "executor", args: ["mcp"] },
+    bare: { command: "tool", args: [] },
+  });
 }));
 
 test("each process gets only its own provider credentials", () => {
@@ -82,12 +96,16 @@ test("the dashboard log redactor covers credentials from its own environment", (
 }));
 
 test("force modes explains every mode and reports the current settings", () => withHome(async home => {
-  writeFileSync(join(home, "config.json"), JSON.stringify({ execution: { mode: "unattended" } }));
+  writeFileSync(join(home, "config.json"), JSON.stringify({
+    execution: { mode: "unattended" },
+    mcp: { servers: { executor: { command: "executor", args: ["mcp"] } } },
+  }));
   let out = "";
   const io = { stdout: { write: (text: string) => { out += text; return true; } }, stderr: { write: () => true },
     stdinIsTTY: false, stdoutIsTTY: false, readLine: async () => "", env: {}, cwd: home };
   assert.equal(await cmdModes([], io), 0);
-  for (const text of ["checked", "unattended", "container", "not supported", "SSH keys", "unattended (config.json)", "web tools:  off"]) {
+  for (const text of ["checked", "unattended", "container", "not supported", "SSH keys", "unattended (config.json)", "web tools:  off",
+    "mcp servers:       executor"]) {
     assert.ok(out.includes(text), text);
   }
 }));

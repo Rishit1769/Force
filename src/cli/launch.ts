@@ -468,6 +468,13 @@ async function launchOnce(
 
     const workflowFile = join(runDir, "workflow.md");
     writeFileSync(workflowFile, workflow.text, { mode: 0o400 });
+    const mcpNames = Object.keys(config.mcpServers);
+    const mcpConfigFile = join(runDir, "mcp.json");
+    if (orch === "claude" && mcpNames.length > 0) {
+      const servers = Object.fromEntries(Object.entries(config.mcpServers)
+        .map(([name, server]) => [name, { type: "stdio", command: server.command, args: server.args }]));
+      writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 0o600 });
+    }
     const configuredWorkerEffort = workerReasoning(io.env);
     const workerRunner = delegation ? installWorkerLauncher(installDir, join(planTools, "worker"), {
       HERMES_HOME: projectHome, FORCE_RUN_ID: runId, FORCE_RUN_DIR: runDir, FORCE_LAUNCH_PID: String(process.pid),
@@ -482,7 +489,7 @@ async function launchOnce(
     writeFileInside(runDir, "runtime.json", JSON.stringify({ projectId: id, runId,
       execution: "local host", mode, delegation, hermesHome: projectHome, worker: binaries.get("hermes") ?? null,
       laneProtocol: WORKER_PROTOCOL, isolation: false, workerEffort: configuredWorkerEffort,
-      webTools: delegation && config.webTools, forwardedEnv: config.forward,
+      webTools: delegation && config.webTools, forwardedEnv: config.forward, mcpServers: mcpNames,
       workflow: { source: workflow.source, path: workflow.path, sha256: workflow.sha256 } }, null, 2), 0o600);
     if (startup.signal.aborted) return 130;
     if (readSpec(repo)?.hash !== spec.hash) {
@@ -502,6 +509,12 @@ async function launchOnce(
     } else {
       say("Execution: CHECKED. Claude Code permission checks apply and workers are disabled. " +
         "For multi-agent runs, read 'force modes' first, then pass --unattended.");
+    }
+    if (mcpNames.length > 0) {
+      say(`MCP servers: ${mcpNames.join(", ")}.`);
+      if (mode === "checked") {
+        say(`MCP tools need an allow rule such as "mcp__${mcpNames[0]}" in ~/.claude/settings.json in checked mode.`);
+      }
     }
 
     // ---- 13. prompt ------------------------------------------------------
@@ -569,6 +582,7 @@ async function launchOnce(
         "--output-format",
         "stream-json",
         "--verbose",
+        ...(mcpNames.length > 0 ? ["--mcp-config", mcpConfigFile] : []),
         ...(mode === "unattended" ? ["--permission-mode", "bypassPermissions"] : checkedClaudeArgs(planDir)),
         "--append-system-prompt-file",
         promptFile,
@@ -577,9 +591,9 @@ async function launchOnce(
       else argv.push("--session-id", newSessionId);
     } else if (resumeSid !== null) {
       // exec-level options (profile, cwd) must precede the resume subcommand.
-      argv = ["exec", ...localCodexArgs(), "-C", repo, "resume", resumeSid, ...codexTail];
+      argv = ["exec", ...localCodexArgs(), ...codexMcpArgs(config.mcpServers), "-C", repo, "resume", resumeSid, ...codexTail];
     } else {
-      argv = ["exec", ...localCodexArgs(), "-C", repo, ...codexTail];
+      argv = ["exec", ...localCodexArgs(), ...codexMcpArgs(config.mcpServers), "-C", repo, ...codexTail];
     }
     const blockerCounts = new Map<string, number>();
     for (const raw of (readFileInside(repo, "PROGRESS.md") ?? "").split("\n")) {
@@ -1039,4 +1053,12 @@ function checkedClaudeArgs(planDir: string): string[] {
 function localCodexArgs(): string[] {
   return ["-s", "danger-full-access", "-c", 'approval_policy="never"',
     "-c", "features.network_proxy=false"];
+}
+
+/** `-c mcp_servers.<name>.*` entries; JSON literals are valid TOML values. */
+function codexMcpArgs(servers: ForceConfig["mcpServers"]): string[] {
+  return Object.entries(servers).flatMap(([name, server]) => [
+    "-c", `mcp_servers.${name}.command=${JSON.stringify(server.command)}`,
+    "-c", `mcp_servers.${name}.args=${JSON.stringify(server.args)}`,
+  ]);
 }

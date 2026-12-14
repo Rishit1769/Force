@@ -199,7 +199,7 @@ State lives in `~/.force/`.
 | `FORCE_EXECUTION_MODE` | `checked`, `unattended` or `container`. |
 | `FORCE_WORKFLOW` | Absolute path of the workflow file to follow. |
 | `FORCE_ENV_FORWARD` | Extra environment variables to pass to agents, comma separated. |
-| `~/.force/config.json` | Default mode, forwarded variables, worker web tools, container limits. |
+| `~/.force/config.json` | Default mode, forwarded variables, worker web tools, container limits, [MCP servers](docs/execution.md#mcp-servers). |
 | `~/.force/workflow.md` | Your workflow file, used instead of the bundled one. |
 | `~/.force/dashboard-trusted-hosts` | Extra dashboard hostnames, one per line (see below). |
 
