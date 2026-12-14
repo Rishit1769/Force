@@ -15,9 +15,12 @@ export interface ForceConfig {
   forward: string[];
   webTools: boolean;
   container: { image: string | null; network: string; allowHosts: string[]; memory: string; cpus: string };
+  mcpServers: Record<string, { command: string; args: string[] }>;
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const MCP_COMMAND = /^[^\x00-\x1f\x7f]{1,4096}$/;
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
 
 export class ConfigError extends Error {}
@@ -50,6 +53,30 @@ export function envNames(value: unknown, source: string): string[] {
   return value as string[];
 }
 
+function mcpServers(value: unknown): ForceConfig["mcpServers"] {
+  const servers = section(value, "mcp", ["servers"]).servers;
+  if (servers === undefined) return {};
+  if (typeof servers !== "object" || servers === null || Array.isArray(servers)) {
+    throw new ConfigError(`${configPath()}: mcp.servers must be an object.`);
+  }
+  const parsed: ForceConfig["mcpServers"] = {};
+  for (const [name, raw] of Object.entries(servers)) {
+    if (!MCP_SERVER_NAME.test(name)) {
+      throw new ConfigError(`${configPath()}: invalid mcp.servers name ${JSON.stringify(name)}.`);
+    }
+    const entry = section(raw, `mcp.servers.${name}`, ["command", "args"]);
+    if (typeof entry.command !== "string" || !MCP_COMMAND.test(entry.command)) {
+      throw new ConfigError(`${configPath()}: invalid mcp.servers.${name}.command.`);
+    }
+    const args = entry.args ?? [];
+    if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string" && MCP_COMMAND.test(arg))) {
+      throw new ConfigError(`${configPath()}: invalid mcp.servers.${name}.args.`);
+    }
+    parsed[name] = { command: entry.command, args: args as string[] };
+  }
+  return parsed;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ForceConfig {
   let raw: unknown = {};
   try {
@@ -59,7 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ForceConfig {
       throw new ConfigError(`${configPath()} could not be read as JSON: ${(error as Error).message}`);
     }
   }
-  const root = section(raw, "config", ["execution", "env", "workers", "container"]);
+  const root = section(raw, "config", ["execution", "env", "workers", "container", "mcp"]);
   const execution = section(root.execution, "execution", ["mode"]);
   const environment = section(root.env, "env", ["forward"]);
   const workers = section(root.workers, "workers", ["webTools"]);
@@ -90,6 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ForceConfig {
       memory: text(container.memory, "container.memory", /^\d{1,6}[mg]$/i, "4g"),
       cpus: text(container.cpus, "container.cpus", /^\d{1,3}(\.\d{1,2})?$/, "2"),
     },
+    mcpServers: mcpServers(root.mcp),
   };
 }
 

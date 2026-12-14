@@ -395,6 +395,55 @@ test("codex argv uses explicit host execution and pinned model", async () => {
   }
 });
 
+test("claude gets configured MCP servers through --mcp-config", async () => {
+  const ctx = setup();
+  try {
+    writeFileSync(join(ctx.home, "config.json"), JSON.stringify({
+      mcp: { servers: { executor: { command: "executor", args: ["mcp"] } } },
+    }));
+    const r = await launch(ctx, "claude", []);
+    const { args, options } = r.spawned[0];
+    const runDir = options.env!.FORCE_RUN_DIR!;
+    const index = args.indexOf("--mcp-config");
+    assert.ok(index > 0);
+    assert.equal(args[index - 1], "--verbose");
+    assert.equal(args[index + 1], join(runDir, "mcp.json"));
+    assert.deepEqual(JSON.parse(readFileSync(args[index + 1], "utf8")), {
+      mcpServers: { executor: { type: "stdio", command: "executor", args: ["mcp"] } },
+    });
+    const runtime = JSON.parse(readFileSync(join(runDir, "runtime.json"), "utf8"));
+    assert.deepEqual(runtime.mcpServers, ["executor"]);
+    assert.ok(r.stdout.includes("MCP servers: executor."));
+  } finally {
+    ctx.restore();
+  }
+});
+
+test("codex gets configured MCP servers through -c mcp_servers options", async () => {
+  const ctx = setup();
+  try {
+    writeFileSync(join(ctx.home, "config.json"), JSON.stringify({
+      mcp: { servers: { executor: { command: "executor", args: ["mcp"] } } },
+    }));
+    const r = await launch(ctx, "codex", []);
+    const { args, options } = r.spawned[0];
+    const command = 'mcp_servers.executor.command="executor"';
+    const serverArgs = 'mcp_servers.executor.args=["mcp"]';
+    for (const option of [command, serverArgs]) {
+      assert.ok(args.includes(option), option);
+      assert.equal(args[args.indexOf(option) - 1], "-c");
+      assert.ok(args.indexOf(option) < args.indexOf("-C"), option);
+    }
+    assert.ok(!args.includes("--mcp-config"));
+    const runDir = options.env!.FORCE_RUN_DIR!;
+    assert.equal(existsSync(join(runDir, "mcp.json")), false);
+    const runtime = JSON.parse(readFileSync(join(runDir, "runtime.json"), "utf8"));
+    assert.deepEqual(runtime.mcpServers, ["executor"]);
+  } finally {
+    ctx.restore();
+  }
+});
+
 test("events are redacted to disk and the session id is stored", async () => {
   const ctx = setup();
   try {

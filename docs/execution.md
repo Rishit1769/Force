@@ -73,7 +73,8 @@ unreadable file, invalid JSON or unknown key stops the command.
   "execution": { "mode": "checked" },
   "env": { "forward": ["DATABASE_URL"] },
   "workers": { "webTools": false },
-  "container": { "image": "force-agent:0.1.0-alpha.1", "network": "bridge", "memory": "4g", "cpus": "2" }
+  "container": { "image": "force-agent:0.1.0-alpha.1", "network": "bridge", "memory": "4g", "cpus": "2" },
+  "mcp": { "servers": { "executor": { "command": "executor", "args": ["mcp"] } } }
 }
 ```
 
@@ -106,6 +107,36 @@ Workers get `terminal,file,code_execution,todo`. Set `workers.webTools` to `true
 to add `web` and `browser`. Fetched pages are untrusted input that can try to
 steer an agent. Turning the toolsets off does not block the network: a worker can
 still use it from its terminal.
+
+## MCP servers
+
+`mcp.servers` in `~/.force/config.json` names stdio MCP servers for the
+orchestrator. Claude Code gets them through `--mcp-config` (a JSON file in the
+run directory, added to its own configuration rather than restricting it);
+Codex gets the equivalent `-c mcp_servers.<name>.command`/`.args` options.
+Workers and verification commands do not get them, and neither do container
+runs, which read their own configuration.
+
+```json
+{ "mcp": { "servers": { "executor": { "command": "executor", "args": ["mcp"] } } } }
+```
+
+gives the orchestrator the Executor MCP server, which proxies your Executor
+apps. `executor mcp` uses the local background Executor, or the hosted one you
+signed in to with `executor login`. Executor keeps the service credentials, so
+nothing needs to be added to `env.forward` for them. Executor's own approval
+pauses still apply.
+
+Each server starts as a child of the orchestrator and inherits its filtered
+environment, so a server that needs a variable must have it listed in
+`env.forward`. In checked mode, MCP tools follow your Claude Code permission
+rules: add an allow rule such as `mcp__executor` to `~/.claude/settings.json`
+or calls are denied.
+
+Server names may contain letters, digits, `_` and `-` (up to 64 characters);
+each entry takes a `command` string and an optional `args` list. The servers
+come only from `~/.force/config.json`, never the repository, so a project
+cannot widen its own permissions.
 
 ## Workflow file
 
